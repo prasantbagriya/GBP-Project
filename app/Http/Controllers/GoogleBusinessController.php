@@ -162,8 +162,8 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        // 4. Non-admin team members inherit the admin's connected GBP system token (strictly filtered by assigned_wing)
-        if (Auth::check() && ! Auth::user()->isAdmin() && ! app()->environment('testing')) {
+        // 4. Authenticated team members & co-admins inherit the active connected GBP system token (cleared on Disconnect)
+        if (Auth::check() && ! app()->environment('testing')) {
             $systemToken = Cache::get('gbp_system_google_token')
                 ?? Cache::get('gbp_persistent_google_token')
                 ?? $this->getServerData('gbp_system_google_token')
