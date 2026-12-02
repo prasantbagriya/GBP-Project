@@ -347,12 +347,16 @@ class ChatWidgetController extends Controller
     /**
      * Serve dynamic embed script for third-party websites.
      */
-    public function embedScript(): Response
+    public function embedScript(Request $request): Response
     {
         try {
-            $defaultWidget = ChatWidget::getDefault();
-            $brandColor = $defaultWidget->brand_color;
-            $widgetUuid = $defaultWidget->uuid;
+            $requestedUuid = $request->query('widget_id');
+            $targetWidget = $requestedUuid ? ChatWidget::where('uuid', $requestedUuid)->first() : null;
+            if (! $targetWidget) {
+                $targetWidget = ChatWidget::getDefault();
+            }
+            $brandColor = $targetWidget->brand_color;
+            $widgetUuid = $targetWidget->uuid;
         } catch (\Throwable $e) {
             $brandColor = '#4f46e5';
             $widgetUuid = 'default-widget';

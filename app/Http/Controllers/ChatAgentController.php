@@ -27,7 +27,7 @@ class ChatAgentController extends Controller
             $currentUserId = Auth::id();
 
             $query = ChatConversation::query()
-                ->with(['assignedUser:id,name,email', 'widget:id,title,brand_color'])
+                ->with(['assignedUser:id,name,email', 'widget:id,uuid,name,title,brand_color'])
                 ->withCount(['messages' => function ($q) {
                     $q->where('is_read', false)->where('sender_type', 'visitor');
                 }]);

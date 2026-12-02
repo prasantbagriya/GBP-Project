@@ -522,7 +522,7 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
                     </p>
 
                     <div className="flex items-center justify-between mt-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
                             conv.status === 'active'
@@ -536,6 +536,15 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
                         >
                           {conv.status.toUpperCase()}
                         </span>
+
+                        {(conv as any).widget?.name && (
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-[100px]"
+                            title={`Website / Widget: ${(conv as any).widget.name}`}
+                          >
+                            {(conv as any).widget.name}
+                          </span>
+                        )}
 
                         {conv.assigned_user ? (
                           <span className="text-[10px] text-slate-500 flex items-center gap-1 truncate max-w-[90px]">

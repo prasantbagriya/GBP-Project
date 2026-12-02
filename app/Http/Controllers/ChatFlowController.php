@@ -232,9 +232,26 @@ class ChatFlowController extends Controller
             'nodes' => collect($nodes)->keyBy('id')->toArray(),
         ];
 
-        $flow = ChatbotFlow::updateOrCreate(
-            ['id' => $validated['id'] ?? null],
-            [
+        $flow = null;
+        if (! empty($validated['id'])) {
+            $flow = ChatbotFlow::where('id', $validated['id'])
+                ->where('widget_id', $widget->id)
+                ->first();
+        }
+
+        if ($flow) {
+            $flow->update([
+                'name' => $validated['name'],
+                'description' => $validated['description'] ?? null,
+                'trigger_type' => $validated['trigger_type'] ?? 'chat_opened',
+                'trigger_keywords' => $validated['trigger_keywords'] ?? null,
+                'canvas_data' => $validated['canvas_data'],
+                'compiled_flow' => $compiledFlow,
+                'is_active' => $validated['is_active'] ?? true,
+                'version' => ($flow->version ?? 0) + 1,
+            ]);
+        } else {
+            $flow = ChatbotFlow::create([
                 'widget_id' => $widget->id,
                 'name' => $validated['name'],
                 'description' => $validated['description'] ?? null,
@@ -244,8 +261,8 @@ class ChatFlowController extends Controller
                 'compiled_flow' => $compiledFlow,
                 'is_active' => $validated['is_active'] ?? true,
                 'version' => 1,
-            ]
-        );
+            ]);
+        }
 
         return response()->json([
             'success' => true,
