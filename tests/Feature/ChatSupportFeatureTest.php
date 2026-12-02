@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Models\ChatbotFlow;
 use App\Models\ChatConversation;
 use App\Models\ChatMessage;
 use App\Models\ChatWidget;
 use App\Models\User;
+use App\Services\ChatbotEngineService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -286,5 +288,46 @@ class ChatSupportFeatureTest extends TestCase
         $previewRes = $this->get('/chat/preview');
         $previewRes->assertStatus(200)
             ->assertSee('Live Support');
+    }
+
+    public function test_agent_manual_message_appears_in_visitor_sync_and_end_node_does_not_repeat(): void
+    {
+        $widget = ChatWidget::getDefault();
+        $admin = User::factory()->create(['role' => 'admin', 'name' => 'Support Agent Dave']);
+
+        // 1. Visitor initializes chat
+        $initRes = $this->postJson('/api/chat/public/init', [
+            'widget_id' => $widget->uuid,
+        ]);
+        $initRes->assertStatus(200)->assertJson(['success' => true]);
+        $conversationUuid = $initRes->json('conversation_uuid');
+        $conversation = ChatConversation::where('uuid', $conversationUuid)->first();
+        $this->assertNotNull($conversation);
+
+        // 2. Admin sends manual reply from chat manage / inbox
+        $adminMsgRes = $this->actingAs($admin)->postJson("/api/chat/admin/conversations/{$conversationUuid}/messages", [
+            'content' => 'Hello! I am Dave from support, how can I assist you?',
+            'message_type' => 'text',
+        ]);
+        $adminMsgRes->assertStatus(200)->assertJson(['success' => true]);
+        $adminMsgId = $adminMsgRes->json('message.id');
+
+        // 3. Visitor polls sync endpoint and receives agent manual message
+        $syncRes = $this->getJson("/api/chat/public/sync?conversation_uuid={$conversationUuid}&after_id=0");
+        $syncRes->assertStatus(200)->assertJson(['success' => true]);
+        $messages = collect($syncRes->json('messages'));
+        $this->assertTrue($messages->contains('sender_type', 'agent'));
+        $this->assertTrue($messages->contains('content', 'Hello! I am Dave from support, how can I assist you?'));
+
+        // 4. Conclude conversation (end node)
+        $engine = app(ChatbotEngineService::class);
+        $flow = ChatbotFlow::where('widget_id', $widget->id)->first();
+        $endNode = ['id' => 'test_end', 'type' => 'end', 'data' => ['message' => 'Conversation concluded. How did we do today? Please rate your experience below.']];
+        $engine->executeNode($conversation, $flow, $endNode);
+
+        // Calling end node a second time must NOT create duplicate system message
+        $engine->executeNode($conversation, $flow, $endNode);
+        $concludedCount = $conversation->messages()->where('content', 'like', '%Conversation concluded%')->count();
+        $this->assertEquals(1, $concludedCount);
     }
 }

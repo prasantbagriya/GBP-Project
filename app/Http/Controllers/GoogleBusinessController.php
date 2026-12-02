@@ -58,6 +58,9 @@ class GoogleBusinessController extends Controller
             $token['panel_user_id'] = $panelUserId;
         }
 
+        // Clear any stale location/hours mappings from a previous Google account
+        Session::forget(['location_v4_map', 'store_hours']);
+
         Session::put('google_token', $token);
         Session::save();
 
@@ -76,6 +79,7 @@ class GoogleBusinessController extends Controller
         if ($userId) {
             try {
                 Cache::forever('gbp_user_token_'.$userId, $token);
+                $this->saveServerData('gbp_user_token_'.$userId, $token);
             } catch (\Throwable $e) {
             }
         }
@@ -86,13 +90,15 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        // 3. Persist system-wide token so authorized team members can access synced GBP data
-        try {
-            Cache::forever('gbp_system_google_token', $token);
-            Cache::forever('gbp_persistent_google_token', $token);
-            $this->saveServerData('gbp_system_google_token', $token);
-            $this->saveServerData('gbp_persistent_google_token', $token);
-        } catch (\Throwable $e) {
+        // 3. Persist system-wide token only for admin/legacy flows so team members can access synced GBP data
+        if (! Auth::check() || Auth::user()->isAdmin()) {
+            try {
+                Cache::forever('gbp_system_google_token', $token);
+                Cache::forever('gbp_persistent_google_token', $token);
+                $this->saveServerData('gbp_system_google_token', $token);
+                $this->saveServerData('gbp_persistent_google_token', $token);
+            } catch (\Throwable $e) {
+            }
         }
     }
 
@@ -131,7 +137,7 @@ class GoogleBusinessController extends Controller
         $userEmail = Auth::user()?->email;
         if ($userId) {
             try {
-                $userToken = Cache::get('gbp_user_token_'.$userId);
+                $userToken = Cache::get('gbp_user_token_'.$userId) ?? $this->getServerData('gbp_user_token_'.$userId);
                 if (is_array($userToken) && ! empty($userToken['access_token'])) {
                     $userToken['panel_user_id'] = $userId;
                     Session::put('google_token', $userToken);
@@ -156,7 +162,8 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        if (Auth::check() && ! app()->environment('testing')) {
+        // 4. Non-admin team members inherit the admin's connected GBP system token (strictly filtered by assigned_wing)
+        if (Auth::check() && ! Auth::user()->isAdmin() && ! app()->environment('testing')) {
             $systemToken = Cache::get('gbp_system_google_token')
                 ?? Cache::get('gbp_persistent_google_token')
                 ?? $this->getServerData('gbp_system_google_token')
@@ -291,6 +298,13 @@ class GoogleBusinessController extends Controller
         } catch (\Throwable $e) {
             Log::debug("Fallback: failed to forget cache for {$key}: ".$e->getMessage());
         }
+
+        try {
+            GbpSystemData::where('key', $key)->delete();
+        } catch (\Throwable $e) {
+            Log::debug("Fallback: failed to delete SQL data for {$key}: ".$e->getMessage());
+        }
+
         $filePath = storage_path('app/gbp_data/'.md5($key).'.json');
         if (file_exists($filePath)) {
             @unlink($filePath);
@@ -1055,10 +1069,7 @@ class GoogleBusinessController extends Controller
         $userId = Auth::id();
         $userEmail = Auth::user()?->email;
         if ($userId) {
-            try {
-                Cache::forget('gbp_user_token_'.$userId);
-            } catch (\Throwable $e) {
-            }
+            $this->clearServerData('gbp_user_token_'.$userId);
         }
         if ($userEmail) {
             try {
@@ -1067,9 +1078,10 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        if (app()->environment('testing')) {
-            Cache::forget('gbp_persistent_google_token');
-        }
+        // Clear system-wide persistent tokens and default locations so a new Google email never sees old data
+        $this->clearServerData('gbp_system_google_token');
+        $this->clearServerData('gbp_persistent_google_token');
+        $this->clearServerData('gbp_locations_default');
 
         Session::save();
 
@@ -1167,17 +1179,6 @@ class GoogleBusinessController extends Controller
     {
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
-            $token = $this->getPersistentToken() ?? [];
-            $accountKey = 'gbp_locations_'.md5($token['user_email'] ?? 'default');
-            $cached = $this->getServerData($accountKey) ?? $this->getServerData('gbp_locations_default') ?? $this->getKnownBusinessProfiles();
-            if (is_array($cached) && ! empty($cached)) {
-                return response()->json([
-                    'locations' => $this->filterLocationsForUser($cached),
-                    'authenticated' => false,
-                    'cached' => true,
-                ]);
-            }
-
             return response()->json([
                 'locations' => [],
                 'authenticated' => false,
@@ -1263,18 +1264,15 @@ class GoogleBusinessController extends Controller
             Session::put('location_v4_map', $v4Map);
             Session::save();
 
-            // Fall back to existing cached locations if allLocations is empty
+            // Only fall back to this specific Google email's own cached locations (never another account's default/hardcoded profiles)
             if (empty($allLocations)) {
-                $cached = $this->getServerData($accountKey) ?? $this->getServerData('gbp_locations_default');
+                $cached = $this->getServerData($accountKey);
                 if (is_array($cached) && ! empty($cached)) {
                     $allLocations = $cached;
-                } else {
-                    $allLocations = $this->getKnownBusinessProfiles();
                 }
             } else {
-                // Save non-review location data on server permanently
+                // Save non-review location data scoped to this Google account email
                 $this->saveServerData($accountKey, $allLocations);
-                $this->saveServerData('gbp_locations_default', $allLocations);
             }
 
             return response()->json([
@@ -1284,7 +1282,7 @@ class GoogleBusinessController extends Controller
         } catch (\Exception $e) {
             Log::error('Error fetching Google locations: '.$e->getMessage());
 
-            $cached = $this->getServerData($accountKey) ?? $this->getServerData('gbp_locations_default') ?? $this->getKnownBusinessProfiles();
+            $cached = $this->getServerData($accountKey);
             if (is_array($cached) && ! empty($cached)) {
                 return response()->json([
                     'locations' => $this->filterLocationsForUser($cached),

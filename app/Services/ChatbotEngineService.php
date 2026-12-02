@@ -136,7 +136,7 @@ class ChatbotEngineService
         }
 
         // Default: Move down next edge or reply with Gemini
-        $nextEdge = $edges->first(fn ($e) => ($e['source'] ?? '') === $currentNodeId);
+        $nextEdge = $currentNodeId ? $edges->first(fn ($e) => ! empty($e['source']) && $e['source'] === $currentNodeId) : null;
         if ($nextEdge && isset($nextEdge['target']) && $nodes->has($nextEdge['target'])) {
             $conversation->update(['current_flow_node_id' => $nextEdge['target']]);
             $this->executeNode($conversation, $flow, $nodes->get($nextEdge['target']), $text);
@@ -265,14 +265,22 @@ class ChatbotEngineService
                 break;
 
             case 'end':
-                ChatMessage::create([
-                    'conversation_id' => $conversation->id,
-                    'sender_type' => 'system',
-                    'sender_name' => 'System',
-                    'message_type' => 'text',
-                    'content' => 'Conversation concluded. How did we do today? Please rate your experience below.',
-                    'metadata' => ['show_csat' => true],
-                ]);
+                $alreadyEnded = $conversation->messages()
+                    ->where('sender_type', 'system')
+                    ->where('content', 'like', '%Conversation concluded%')
+                    ->exists();
+
+                if (! $alreadyEnded) {
+                    ChatMessage::create([
+                        'conversation_id' => $conversation->id,
+                        'sender_type' => 'system',
+                        'sender_name' => 'System',
+                        'message_type' => 'text',
+                        'content' => $data['message'] ?? 'Conversation concluded. How did we do today? Please rate your experience below.',
+                        'metadata' => ['show_csat' => true],
+                    ]);
+                }
+
                 $conversation->update([
                     'status' => 'resolved',
                     'resolved_at' => now(),

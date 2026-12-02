@@ -30,7 +30,11 @@ import {
   X,
   ArrowRight,
   Eye,
-  SlidersHorizontal
+  SlidersHorizontal,
+  ArrowUp,
+  CheckCheck,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { ChatConversationItem, ChatMessageItem, ChatCannedResponseItem, PanelUser } from '../../types';
 
@@ -69,6 +73,7 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
   // Status & Priority updating
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [reassigning, setReassigning] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const lastMessageIdRef = useRef<number>(0);
@@ -202,11 +207,13 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
 
     setSendingMessage(true);
     try {
+      const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content || '';
       const res = await fetch(`/api/chat/admin/conversations/${selectedUuid}/messages`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Accept': 'application/json'
+          'Accept': 'application/json',
+          'X-CSRF-TOKEN': csrfToken
         },
         body: JSON.stringify({
           content: replyText.trim(),
@@ -214,11 +221,13 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
         })
       });
       const data = await res.json();
-      if (data.success && data.message) {
+      if (res.ok && data.success && data.message) {
         setMessages(prev => [...prev, data.message]);
         setReplyText('');
         // Refresh conversation list state
         fetchConversations(true);
+      } else {
+        console.warn('Failed to send message:', data);
       }
     } catch (err) {
       console.error('Failed to send message', err);
@@ -312,7 +321,13 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
   };
 
   return (
-    <div className="flex flex-col lg:flex-row h-[780px] max-h-[85vh] bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden relative">
+    <div
+      className={`flex flex-col lg:flex-row bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden transition-all duration-200 ${
+        isFullscreen
+          ? 'fixed inset-2 z-50 h-[calc(100vh-16px)] max-h-none rounded-2xl shadow-2xl border-indigo-400 ring-4 ring-indigo-500/10'
+          : 'h-[820px] max-h-[88vh] min-h-[680px] relative'
+      }`}
+    >
       
       {/* ======================================================== */}
       {/* COLUMN 1: CONVERSATIONS QUEUE & FILTERS */}
@@ -335,17 +350,32 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
               </div>
             </div>
 
-            <button
-              onClick={() => setSoundEnabled(!soundEnabled)}
-              title={soundEnabled ? 'Mute alert sounds' : 'Enable alert sounds'}
-              className={`p-2 rounded-lg border transition ${
-                soundEnabled
-                  ? 'bg-indigo-50 border-indigo-200 text-indigo-600'
-                  : 'bg-slate-100 border-slate-200 text-slate-400'
-              }`}
-            >
-              {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(!isFullscreen)}
+                title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Expanded Mode'}
+                className={`p-2 rounded-lg border transition ${
+                  isFullscreen
+                    ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                    : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+
+              <button
+                onClick={() => setSoundEnabled(!soundEnabled)}
+                title={soundEnabled ? 'Mute alert sounds' : 'Enable alert sounds'}
+                className={`p-2 rounded-lg border transition ${
+                  soundEnabled
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-600'
+                    : 'bg-slate-100 border-slate-200 text-slate-400'
+                }`}
+              >
+                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           <div className="relative">
@@ -634,6 +664,20 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
                 >
                   <SlidersHorizontal className="w-4 h-4" />
                 </button>
+
+                {/* Fullscreen Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setIsFullscreen(!isFullscreen)}
+                  className={`p-1.5 rounded-xl border transition ${
+                    isFullscreen
+                      ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                      : 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200'
+                  }`}
+                  title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Chat Mode'}
+                >
+                  {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
               </div>
             </div>
 
@@ -693,40 +737,75 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
                   const isBot = m.sender_type === 'bot';
 
                   return (
-                    <div key={m.uuid} className={`flex flex-col ${isAgent ? 'items-end' : 'items-start'}`}>
-                      <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mb-1 px-1">
-                        <span className="font-semibold text-slate-600">{m.sender_name}</span>
-                        <span>•</span>
-                        <span>
-                          {new Date(m.created_at).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit'
-                          })}
-                        </span>
-                      </div>
-
+                    <div
+                      key={m.uuid}
+                      className={`flex items-start gap-2.5 max-w-[88%] sm:max-w-[80%] ${
+                        isAgent ? 'ml-auto flex-row-reverse' : ''
+                      } group animate-in fade-in duration-150`}
+                    >
+                      {/* Coss Avatar */}
                       <div
-                        className={`max-w-[85%] sm:max-w-[75%] rounded-2xl p-3.5 text-xs leading-relaxed shadow-xs ${
+                        className={`size-7 rounded-full flex items-center justify-center text-xs shrink-0 shadow-2xs mt-0.5 ${
                           isAgent
-                            ? 'bg-indigo-600 text-white rounded-br-xs'
+                            ? 'bg-indigo-600 text-white'
                             : isBot
-                            ? 'bg-white border border-purple-200 text-slate-900 rounded-bl-xs'
-                            : 'bg-white border border-slate-200 text-slate-900 rounded-bl-xs'
+                            ? 'bg-neutral-900 text-white'
+                            : 'bg-neutral-200 text-neutral-700 font-semibold'
                         }`}
                       >
-                        <p className="whitespace-pre-wrap">{m.content}</p>
+                        {isAgent ? (
+                          <User className="size-3.5 text-white" />
+                        ) : isBot ? (
+                          <Bot className="size-3.5 text-neutral-100" />
+                        ) : (
+                          <User className="size-3.5 text-neutral-600" />
+                        )}
+                      </div>
 
-                        {/* Interactive Buttons metadata if sent by bot */}
-                        {m.metadata?.buttons && m.metadata.buttons.length > 0 && (
-                          <div className="mt-2.5 pt-2 border-t border-purple-100 flex flex-wrap gap-1.5">
-                            {m.metadata.buttons.map((b: any, idx: number) => (
-                              <span
-                                key={idx}
-                                className="bg-purple-50 text-purple-700 border border-purple-200 text-[11px] px-2.5 py-1 rounded-full font-medium"
-                              >
-                                {b.text}
-                              </span>
-                            ))}
+                      {/* Content & Bubble */}
+                      <div className={`space-y-1 flex-1 min-w-0 flex flex-col ${isAgent ? 'items-end' : 'items-start'}`}>
+                        <div className="flex items-baseline gap-2 px-1">
+                          <span className="text-xs font-semibold text-neutral-900">{m.sender_name}</span>
+                          <span className="text-[10px] text-neutral-400 font-normal">
+                            {new Date(m.created_at).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit'
+                            })}
+                          </span>
+                        </div>
+
+                        <div
+                          className={`p-3 rounded-2xl text-xs sm:text-sm leading-relaxed shadow-2xs break-words max-w-full ${
+                            isAgent
+                              ? 'bg-neutral-900 text-white rounded-tr-xs'
+                              : isBot
+                              ? 'bg-white border border-neutral-200/90 text-neutral-900 rounded-tl-xs'
+                              : 'bg-white border border-neutral-200/90 text-neutral-900 rounded-tl-xs'
+                          }`}
+                        >
+                          <p className="whitespace-pre-wrap">{m.content}</p>
+
+                          {/* Coss Interactive Option Chips metadata if sent by bot */}
+                          {m.metadata?.buttons && m.metadata.buttons.length > 0 && (
+                            <div className="mt-2.5 pt-2 border-t border-neutral-100 flex flex-wrap gap-1.5">
+                              {m.metadata.buttons.map((b: any, idx: number) => (
+                                <span
+                                  key={idx}
+                                  className="px-3 py-1 rounded-xl border border-neutral-200 bg-white text-neutral-800 text-xs font-medium shadow-2xs flex items-center gap-1.5"
+                                >
+                                  <span>{b.text}</span>
+                                  <ChevronRight className="size-3 text-neutral-400" />
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Delivery receipts for outgoing messages */}
+                        {isAgent && (
+                          <div className="flex items-center gap-1 text-[10px] text-neutral-400 px-1 pt-0.5">
+                            <span>Delivered</span>
+                            <CheckCheck className="size-3 text-neutral-400" />
                           </div>
                         )}
                       </div>
@@ -838,8 +917,15 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
                 </div>
               )}
 
-              {/* Textarea & Send button */}
-              <form onSubmit={handleSendMessage} className="flex gap-2 items-end">
+              {/* Coss UI Signature Message Composer */}
+              <form
+                onSubmit={handleSendMessage}
+                className={`relative rounded-2xl border p-2 shadow-2xs transition-all focus-within:ring-2 ${
+                  isPrivateNote
+                    ? 'border-amber-300 bg-amber-50/70 focus-within:border-amber-400 focus-within:bg-white focus-within:ring-amber-500/10'
+                    : 'border-neutral-200 bg-neutral-50/70 focus-within:border-neutral-400 focus-within:bg-white focus-within:ring-neutral-900/5'
+                }`}
+              >
                 <textarea
                   rows={2}
                   value={replyText}
@@ -852,26 +938,28 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
                   }}
                   placeholder={
                     isPrivateNote
-                      ? 'Write a private internal note for the team (Enter to submit)...'
-                      : 'Type your message to visitor (Enter to send, Shift+Enter for new line)...'
+                      ? 'Write a private internal note for the team…'
+                      : 'Write a message to visitor…'
                   }
-                  className={`flex-1 p-2.5 sm:p-3 border rounded-xl text-xs outline-none transition resize-none ${
-                    isPrivateNote
-                      ? 'bg-amber-50/60 border-amber-300 focus:bg-white focus:ring-2 focus:ring-amber-500 text-slate-900'
-                      : 'bg-slate-50 border-slate-300 focus:bg-white focus:ring-2 focus:ring-indigo-500 text-slate-900'
-                  }`}
+                  className="w-full resize-none bg-transparent px-2.5 py-1 text-xs sm:text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none min-h-[40px] leading-relaxed"
                 />
-                <button
-                  type="submit"
-                  disabled={!replyText.trim() || sendingMessage}
-                  className={`p-3 rounded-xl text-white font-semibold transition shrink-0 shadow-sm ${
-                    isPrivateNote
-                      ? 'bg-amber-600 hover:bg-amber-700'
-                      : 'bg-indigo-600 hover:bg-indigo-700'
-                  } disabled:opacity-50 disabled:cursor-not-allowed`}
-                >
-                  <Send className="w-4 h-4" />
-                </button>
+
+                <div className="flex items-center justify-between pt-1.5 border-t border-neutral-200/60 mt-1 px-1">
+                  <span className="text-[11px] text-neutral-400">
+                    Enter to send <span className="px-1 opacity-40">/</span> Shift + Enter for a new line
+                  </span>
+
+                  <button
+                    type="submit"
+                    disabled={!replyText.trim() || sendingMessage}
+                    aria-label="Send message"
+                    className={`size-7 sm:size-8 rounded-full text-white flex items-center justify-center transition-all active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed shadow-2xs cursor-pointer ${
+                      isPrivateNote ? 'bg-amber-600 hover:bg-amber-700' : 'bg-neutral-900 hover:bg-neutral-800'
+                    }`}
+                  >
+                    <ArrowUp className="size-4" />
+                  </button>
+                </div>
               </form>
             </div>
           </>
@@ -969,7 +1057,62 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
                 </span>
               </div>
             )}
+
+            {/* Quick Outreach Actions */}
+            <div className="pt-2 flex flex-wrap gap-1.5">
+              {selectedConversation.visitor_phone && (
+                <>
+                  <a
+                    href={`https://wa.me/${selectedConversation.visitor_phone.replace(/[^0-9]/g, '')}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex-1 min-w-[90px] py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition shadow-xs"
+                    title="Open WhatsApp chat with this lead"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>WhatsApp</span>
+                  </a>
+                  <a
+                    href={`tel:${selectedConversation.visitor_phone}`}
+                    className="py-1.5 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition border border-slate-200"
+                    title="Direct Call"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    <span>Call</span>
+                  </a>
+                </>
+              )}
+
+              {selectedConversation.visitor_email && (
+                <a
+                  href={`mailto:${selectedConversation.visitor_email}`}
+                  className="py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition border border-indigo-200"
+                  title="Send Email"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Email</span>
+                </a>
+              )}
+            </div>
           </div>
+
+          {/* Flow Collected Data / Form Inputs */}
+          {selectedConversation.collected_data && Object.keys(selectedConversation.collected_data).length > 0 && (
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <h5 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+                <Bookmark className="w-3.5 h-3.5 text-indigo-500" />
+                <span>Captured Lead Attributes</span>
+              </h5>
+              <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1.5 text-xs">
+                {Object.entries(selectedConversation.collected_data).map(([key, val]) => (
+                  <div key={key} className="flex items-start justify-between gap-2 py-0.5 border-b border-slate-100 last:border-0">
+                    <span className="text-[10px] text-slate-500 capitalize font-medium">{key.replace(/_/g, ' ')}:</span>
+                    <span className="font-semibold text-slate-800 text-right text-[11px] break-all">{String(val)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Live Page Context */}
           <div className="space-y-2 border-t border-slate-100 pt-3">

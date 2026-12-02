@@ -101,8 +101,9 @@ class ExportSqlDump extends Command
         $ddl = preg_replace('/\binteger\b/i', 'BIGINT', $ddl);
 
         // Ensure foreign key referencing columns ending in _id match parent BIGINT UNSIGNED
-        $ddl = preg_replace('/(`[a-zA-Z0-9_]+_id`)\s+BIGINT\b/i', '$1 BIGINT UNSIGNED', $ddl);
-        $ddl = preg_replace('/(`user_id`)\s+BIGINT\b/i', '$1 BIGINT UNSIGNED', $ddl);
+        $ddl = preg_replace('/(`[a-zA-Z0-9_]+_id`)\s+BIGINT\b(?!\s*UNSIGNED)/i', '$1 BIGINT UNSIGNED', $ddl);
+        $ddl = preg_replace('/(`user_id`)\s+BIGINT\b(?!\s*UNSIGNED)/i', '$1 BIGINT UNSIGNED', $ddl);
+        $ddl = preg_replace('/BIGINT\s+UNSIGNED\s+UNSIGNED/i', 'BIGINT UNSIGNED', $ddl);
 
         $ddl = rtrim(trim($ddl), ';');
         $ddl .= ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;';

@@ -7,6 +7,7 @@ use App\Http\Controllers\ChatWidgetController;
 use App\Http\Controllers\FacebookPageController;
 use App\Http\Controllers\GoogleBusinessController;
 use App\Http\Controllers\TeamController;
+use App\Models\ChatWidget;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -50,17 +51,28 @@ Route::view('/terms-of-service', 'legal.terms')->name('legal.terms');
 Route::view('/terms', 'legal.terms')->name('legal.terms.alias');
 Route::view('/data-deletion', 'legal.data_deletion')->name('legal.data_deletion');
 
-// Server DB Setup Route (Runs migrations & seeders via code on the server - Super Admin Only)
+// Server DB Setup Route (Runs migrations & seeders via code on the server - Super Admin or Setup Key)
 Route::match(['get', 'post'], '/api/admin/setup-db', function (Request $request) {
     /** @var User|null $currentUser */
     $currentUser = Auth::user();
-    if (! $currentUser || ! $currentUser->isAdmin()) {
-        return response()->json(['error' => 'Forbidden. Super Admin session required.'], 403);
+    $expectedKey = config('app.admin_setup_key') ?: env('ADMIN_SETUP_KEY', 'PrinceEduHub@2026Setup');
+    $providedKey = (string) $request->input('key', $request->query('key', ''));
+    $hasValidKey = ! empty($expectedKey) && hash_equals($expectedKey, $providedKey);
+
+    if (! $hasValidKey && (! $currentUser || ! $currentUser->isAdmin())) {
+        return response()->json(['error' => 'Forbidden. Super Admin session or valid setup key required.'], 403);
     }
 
-    $expectedKey = config('app.admin_setup_key') ?: env('ADMIN_SETUP_KEY', 'PrinceEduHub@2026Setup');
-    if ($request->input('key', $request->query('key')) !== $expectedKey) {
-        return response()->json(['error' => 'Unauthorized key.'], 403);
+    $schemaOutput = '';
+    $schemaFile = database_path('mysql_full_schema.sql');
+    if (file_exists($schemaFile)) {
+        try {
+            $sql = file_get_contents($schemaFile);
+            DB::unprepared($sql);
+            $schemaOutput = 'Full MySQL schema DDL executed successfully.';
+        } catch (Throwable $e) {
+            $schemaOutput = 'Schema execution notice: '.$e->getMessage();
+        }
     }
 
     try {
@@ -89,21 +101,37 @@ Route::match(['get', 'post'], '/api/admin/setup-db', function (Request $request)
         $migrateOutput = 'Migrate warning: '.$e->getMessage();
     }
 
-    Artisan::call('db:seed', [
-        '--class' => 'Database\\Seeders\\ReviewTeamSeeder',
-        '--force' => true,
-    ]);
-    $teamSeedOutput = Artisan::output();
+    try {
+        Artisan::call('db:seed', [
+            '--class' => 'Database\\Seeders\\ReviewTeamSeeder',
+            '--force' => true,
+        ]);
+        $teamSeedOutput = Artisan::output();
+    } catch (Throwable $e) {
+        $teamSeedOutput = 'Team seed notice: '.$e->getMessage();
+    }
 
-    Artisan::call('db:seed', [
-        '--class' => 'Database\\Seeders\\GbpSqlSyncSeeder',
-        '--force' => true,
-    ]);
-    $syncSeedOutput = Artisan::output();
+    try {
+        Artisan::call('db:seed', [
+            '--class' => 'Database\\Seeders\\GbpSqlSyncSeeder',
+            '--force' => true,
+        ]);
+        $syncSeedOutput = Artisan::output();
+    } catch (Throwable $e) {
+        $syncSeedOutput = 'Sync seed notice: '.$e->getMessage();
+    }
+
+    try {
+        if (Schema::hasTable('chat_widgets')) {
+            ChatWidget::getDefault();
+        }
+    } catch (Throwable $e) {
+    }
 
     return response()->json([
         'success' => true,
-        'message' => 'Database tables created and seeded successfully on server!',
+        'message' => 'MySQL database tables created and seeded successfully on server!',
+        'schema_ddl' => $schemaOutput,
         'migrate' => $migrateOutput,
         'team_seeder' => $teamSeedOutput,
         'sync_seeder' => $syncSeedOutput,
@@ -280,6 +308,9 @@ Route::middleware('auth')->prefix('api/chat/admin')->group(function () {
     Route::get('/stream', [ChatAgentController::class, 'streamEvents']);
 
     // Visual Flow Builder & Widget Settings
+    Route::get('/widgets', [ChatFlowController::class, 'getWidgets']);
+    Route::post('/widgets', [ChatFlowController::class, 'createWidget']);
+    Route::delete('/widgets/{id}', [ChatFlowController::class, 'deleteWidget']);
     Route::get('/flows', [ChatFlowController::class, 'getFlows']);
     Route::post('/flows', [ChatFlowController::class, 'saveFlow']);
     Route::get('/flows/templates', [ChatFlowController::class, 'getTemplates']);

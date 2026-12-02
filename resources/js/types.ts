@@ -274,6 +274,19 @@ export interface FacebookMessageItem {
 // Live Chat Support & Flow Builder Types
 // ==========================================
 
+export interface ChatWidgetSummary {
+  id: number;
+  uuid: string;
+  name: string;
+  title: string;
+  subtitle?: string;
+  brand_color: string;
+  bot_name: string;
+  is_active: boolean;
+  flows_count?: number;
+  created_at?: string;
+}
+
 export interface ChatWidgetConfig {
   id?: number;
   uuid: string;

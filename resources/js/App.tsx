@@ -319,6 +319,20 @@ export default function App() {
     }
   };
 
+  const clearGbpAccountState = () => {
+    setLocations([]);
+    setSelectedLocation(null);
+    setReviews([]);
+    setAllTimeTotalReviews(null);
+    setAllTimeAverageRating(null);
+    setServerTodayReviewsCount(null);
+    setPosts([]);
+    setPostsNextPageToken(null);
+    setServices([]);
+    setLinkedSheet(null);
+    setSpreadsheetId('');
+  };
+
   const handlePanelLogout = async () => {
     try {
       await fetch('/api/auth/logout', {
@@ -330,6 +344,9 @@ export default function App() {
       });
     } catch (e) {}
     setPanelUser(null);
+    setAuthStatus(false);
+    setUserEmail(null);
+    clearGbpAccountState();
     setActiveTab('dashboard');
   };
 
@@ -350,8 +367,9 @@ export default function App() {
 
     const handleMessage = (event: MessageEvent) => {
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        clearGbpAccountState();
         setAuthStatus(true);
-        fetchLocations();
+        checkAuth();
       }
     };
     window.addEventListener('message', handleMessage);
@@ -384,10 +402,11 @@ export default function App() {
     };
   }, []);
 
-  // Strict Profile Sync: When panelUser changes or logs in, immediately fetch only authorized locations
+  // Strict Profile Sync: When panelUser changes or logs in, immediately refresh Google auth status and authorized locations
   useEffect(() => {
     if (panelUser) {
-      fetchLocations(true);
+      clearGbpAccountState();
+      checkAuth();
     }
   }, [panelUser?.id, panelUser?.role, panelUser?.assigned_wing]);
 
@@ -462,11 +481,10 @@ export default function App() {
         if (data.clientId) {
           setClientId(data.clientId);
         }
-        if (data.userEmail) {
-          setUserEmail(data.userEmail);
-        }
+        setUserEmail(data.userEmail || null);
       } else {
         setAuthStatus(false);
+        setUserEmail(null);
       }
       await fetchLocations();
     } catch (err) {
@@ -800,7 +818,7 @@ export default function App() {
           client_id: effectiveClientId,
           scope: 'https://www.googleapis.com/auth/business.manage https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/spreadsheets',
           ux_mode: 'popup',
-          prompt: 'select_account',
+          prompt: 'select_account consent',
           callback: async (response: any) => {
             if (response.error) {
               console.error('Google Auth Error:', response);
@@ -816,10 +834,9 @@ export default function App() {
                 });
                 const exData = await exRes.json();
                 if (exData.success) {
+                  clearGbpAccountState();
                   setAuthStatus(true);
-                  if (exData.userEmail) {
-                    setUserEmail(exData.userEmail);
-                  }
+                  setUserEmail(exData.userEmail || null);
                   fetchLocations(true);
                   alert(`Google Account (${exData.userEmail || 'Account'}) connected successfully on this device!`);
                 } else {
@@ -851,13 +868,18 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await fetch('/api/logout');
+    try {
+      await fetch('/api/logout', {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        }
+      });
+    } catch (e) {}
     setAuthStatus(false);
-    setLocations([]);
-    setSelectedLocation(null);
-    setReviews([]);
-    setPosts([]);
-    setServices([]);
+    setUserEmail(null);
+    clearGbpAccountState();
   };
 
   // Live Background Monitor: Silently check for new incoming reviews and auto-reply every 60 seconds

@@ -45,7 +45,8 @@ import {
   Tag,
   ArrowRight
 } from 'lucide-react';
-import { FlowNodeItem, FlowEdgeItem, ChatbotFlowData } from '../../types';
+import { FlowNodeItem, FlowEdgeItem, ChatbotFlowData, ChatWidgetSummary } from '../../types';
+import { CossChatSimulator } from './CossChatSimulator';
 
 // Theme color palette definitions
 const THEME_COLORS: Record<string, { header: string; ring: string; border: string; badge: string; text: string; bg: string }> = {
@@ -117,6 +118,19 @@ export const FlowBuilder: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
+  // Multi-Widget Architecture State
+  const [widgets, setWidgets] = useState<ChatWidgetSummary[]>([]);
+  const [selectedWidgetUuid, setSelectedWidgetUuid] = useState<string>('');
+  const [isNewWidgetModalOpen, setIsNewWidgetModalOpen] = useState(false);
+  const [creatingWidget, setCreatingWidget] = useState(false);
+  const [copiedWidgetId, setCopiedWidgetId] = useState(false);
+  const [newWidgetForm, setNewWidgetForm] = useState({
+    name: '',
+    title: 'Customer Support',
+    bot_name: 'AI Assistant',
+    brand_color: '#4f46e5'
+  });
+
   // Fullscreen state
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -173,11 +187,8 @@ export const FlowBuilder: React.FC = () => {
   // Shortcuts Cheat Sheet Modal
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
-  // Interactive Live Simulator Drawer
+  // Interactive Live Simulator Drawer (Coss UI Chat)
   const [simulatorOpen, setSimulatorOpen] = useState(false);
-  const [simMessages, setSimMessages] = useState<Array<{ sender: 'bot' | 'user' | 'system'; text: string; buttons?: any[] }>>([]);
-  const [simCurrentNodeId, setSimCurrentNodeId] = useState<string | null>(null);
-  const [simInputText, setSimInputText] = useState('');
 
   // Templates Modal
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
@@ -193,12 +204,30 @@ export const FlowBuilder: React.FC = () => {
   const NODE_APPROX_HEIGHT = 160;
 
   // ----------------------------------------------------
+  // Load Widgets List
+  // ----------------------------------------------------
+  const fetchWidgets = async () => {
+    try {
+      const res = await fetch('/api/chat/admin/widgets');
+      const data = await res.json();
+      if (data.success && Array.isArray(data.widgets) && data.widgets.length > 0) {
+        setWidgets(data.widgets);
+        return data.widgets;
+      }
+    } catch (err) {
+      console.warn('Failed to load widgets list', err);
+    }
+    return [];
+  };
+
+  // ----------------------------------------------------
   // Load Flow Data
   // ----------------------------------------------------
-  const fetchFlow = async () => {
+  const fetchFlow = async (targetWidgetUuid?: string) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/chat/admin/flows');
+      const query = targetWidgetUuid ? `?widget_uuid=${encodeURIComponent(targetWidgetUuid)}` : '';
+      const res = await fetch(`/api/chat/admin/flows${query}`);
       const data = await res.json();
       if (data.success && data.flow) {
         setFlow(data.flow);
@@ -239,9 +268,57 @@ export const FlowBuilder: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchFlow();
-    fetchTemplates();
+    const init = async () => {
+      const loadedWidgets = await fetchWidgets();
+      const initialUuid = loadedWidgets.length > 0 ? loadedWidgets[0].uuid : '';
+      if (initialUuid) {
+        setSelectedWidgetUuid(initialUuid);
+        await fetchFlow(initialUuid);
+      } else {
+        await fetchFlow();
+      }
+      fetchTemplates();
+    };
+    init();
   }, []);
+
+  const handleSelectWidget = async (uuid: string) => {
+    if (!uuid || uuid === selectedWidgetUuid) return;
+    setSelectedWidgetUuid(uuid);
+    await fetchFlow(uuid);
+  };
+
+  const handleCreateNewWidget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (creatingWidget || !newWidgetForm.name.trim()) return;
+
+    setCreatingWidget(true);
+    try {
+      const res = await fetch('/api/chat/admin/widgets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(newWidgetForm)
+      });
+      const data = await res.json();
+      if (data.success && data.widget) {
+        const created: ChatWidgetSummary = data.widget;
+        setWidgets(prev => [created, ...prev]);
+        setSelectedWidgetUuid(created.uuid);
+        setIsNewWidgetModalOpen(false);
+        setNewWidgetForm({
+          name: '',
+          title: 'Customer Support',
+          bot_name: 'AI Assistant',
+          brand_color: '#4f46e5'
+        });
+        await fetchFlow(created.uuid);
+      }
+    } catch (err) {
+      console.error('Failed to create new widget', err);
+    } finally {
+      setCreatingWidget(false);
+    }
+  };
 
   // ----------------------------------------------------
   // Keyboard Listeners (Space to pan, Delete node, etc.)
@@ -309,6 +386,7 @@ export const FlowBuilder: React.FC = () => {
     try {
       const payload = {
         id: flow?.id,
+        widget_uuid: selectedWidgetUuid,
         name: flowName,
         description: flowDesc,
         trigger_type: flowTriggerType,
@@ -944,100 +1022,10 @@ export const FlowBuilder: React.FC = () => {
   };
 
   // ----------------------------------------------------
-  // Interactive Simulator Logic
+  // Interactive Simulator Logic (Coss UI Chat)
   // ----------------------------------------------------
   const startSimulator = () => {
     setSimulatorOpen(true);
-    setSimMessages([]);
-
-    const triggerNode = nodes.find(n => n.type === 'trigger') || nodes[0];
-    if (!triggerNode) {
-      setSimMessages([{ sender: 'system', text: 'No trigger node found in this flow.' }]);
-      return;
-    }
-
-    setSimCurrentNodeId(triggerNode.id);
-    advanceSimulator(triggerNode.id, []);
-  };
-
-  const advanceSimulator = (fromNodeId: string, currentHistory: any[]) => {
-    const outgoing = edges.filter(e => e.source === fromNodeId);
-    if (outgoing.length === 0) return;
-
-    const targetId = outgoing[0].target;
-    const targetNode = nodes.find(n => n.id === targetId);
-    if (!targetNode) return;
-
-    setSimCurrentNodeId(targetId);
-
-    if (targetNode.type === 'message') {
-      const msgText = targetNode.data.message || targetNode.data.text || '';
-      const updated = [...currentHistory, { sender: 'bot' as const, text: msgText }];
-      setSimMessages(updated);
-      setTimeout(() => advanceSimulator(targetId, updated), 800);
-    } else if (targetNode.type === 'buttons') {
-      const prompt = targetNode.data.prompt || 'Please choose an option:';
-      const btns = targetNode.data.buttons || [];
-      setSimMessages(prev => [...prev, { sender: 'bot' as const, text: prompt, buttons: btns }]);
-    } else if (targetNode.type === 'input') {
-      const prompt = targetNode.data.prompt || 'Please enter your information:';
-      setSimMessages(prev => [...prev, { sender: 'bot' as const, text: prompt }]);
-    } else if (targetNode.type === 'gemini_ai') {
-      setSimMessages(prev => [
-        ...prev,
-        { sender: 'bot' as const, text: targetNode.data.greeting || 'Gemini AI Assistant is ready to assist you.' }
-      ]);
-    } else if (targetNode.type === 'handoff') {
-      setSimMessages(prev => [
-        ...prev,
-        { sender: 'system' as const, text: targetNode.data.notificationMessage || 'Chat routed to Human Support Agent.' }
-      ]);
-    } else if (targetNode.type === 'end') {
-      setSimMessages(prev => [
-        ...prev,
-        { sender: 'system' as const, text: 'Chat concluded. Customer Satisfaction rating requested.' }
-      ]);
-    }
-  };
-
-  const handleSimSelectButton = (btn: any) => {
-    setSimMessages(prev => [...prev, { sender: 'user', text: btn.text }]);
-
-    const targetEdge = edges.find(e => e.source === simCurrentNodeId && (e.sourceHandle === btn.id || e.id === btn.id));
-    const targetNodeId = targetEdge ? targetEdge.target : btn.targetNodeId;
-
-    if (targetNodeId) {
-      setSimCurrentNodeId(targetNodeId);
-      const targetNode = nodes.find(n => n.id === targetNodeId);
-      if (targetNode) {
-        if (targetNode.type === 'message') {
-          setTimeout(() => {
-            const updated = [
-              ...simMessages,
-              { sender: 'user' as const, text: btn.text },
-              { sender: 'bot' as const, text: targetNode.data.message || '' }
-            ];
-            setSimMessages(updated);
-            advanceSimulator(targetNodeId, updated);
-          }, 400);
-        } else {
-          advanceSimulator(targetNodeId, [...simMessages, { sender: 'user' as const, text: btn.text }]);
-        }
-      }
-    }
-  };
-
-  const handleSimSendInput = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!simInputText.trim()) return;
-
-    const text = simInputText.trim();
-    setSimInputText('');
-    setSimMessages(prev => [...prev, { sender: 'user', text }]);
-
-    if (simCurrentNodeId) {
-      advanceSimulator(simCurrentNodeId, [...simMessages, { sender: 'user' as const, text }]);
-    }
   };
 
   // Selected node memo
@@ -1155,6 +1143,48 @@ export const FlowBuilder: React.FC = () => {
               {flowDesc}
             </p>
           </div>
+
+          {/* Multi-Widget Switcher Dropdown */}
+          <div className="hidden md:flex items-center gap-1.5 bg-slate-950/90 border border-slate-800 rounded-xl px-2 py-1 ml-1 sm:ml-2">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Widget:</span>
+            <select
+              value={selectedWidgetUuid}
+              onChange={e => handleSelectWidget(e.target.value)}
+              className="bg-transparent text-xs font-semibold text-slate-200 outline-none cursor-pointer max-w-[130px] lg:max-w-[180px] truncate"
+            >
+              {widgets.map(w => (
+                <option key={w.id} value={w.uuid} className="bg-slate-900 text-white">
+                  {w.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setIsNewWidgetModalOpen(true)}
+              className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-slate-800 rounded transition cursor-pointer"
+              title="Create New Website Widget"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Unique Widget ID Badge */}
+          {selectedWidgetUuid && (
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(selectedWidgetUuid);
+                setCopiedWidgetId(true);
+                setTimeout(() => setCopiedWidgetId(false), 2000);
+              }}
+              className="hidden 2xl:flex items-center gap-1 px-2 py-1 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 rounded-lg text-[10.5px] font-mono text-slate-300 transition cursor-pointer"
+              title="Copy Unique Widget ID"
+            >
+              <Tag className="w-3 h-3 text-indigo-400" />
+              <span>{selectedWidgetUuid.slice(0, 12)}...</span>
+              {copiedWidgetId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
+            </button>
+          )}
         </div>
 
         {/* Quick Search Nodes */}
@@ -2135,6 +2165,7 @@ export const FlowBuilder: React.FC = () => {
                       type="text"
                       value={selectedNode.data.prompt || ''}
                       onChange={e => handleUpdateSelectedNode('prompt', e.target.value)}
+                      placeholder="e.g. Please share your phone number for callback:"
                       className="w-full p-2 bg-slate-950 border border-slate-800 rounded-xl text-white outline-none focus:border-indigo-500"
                     />
                   </div>
@@ -2151,6 +2182,47 @@ export const FlowBuilder: React.FC = () => {
                       <option value="text">General Text / Name</option>
                       <option value="number">Numeric Value</option>
                     </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-slate-400 font-bold block mb-1">
+                      Lead Variable Attribute
+                    </label>
+                    <div className="flex gap-2">
+                      <select
+                        value={['visitor_phone', 'visitor_email', 'visitor_name', 'city', 'requirement'].includes(selectedNode.data.variableName || '') ? selectedNode.data.variableName : 'custom'}
+                        onChange={e => {
+                          if (e.target.value !== 'custom') {
+                            handleUpdateSelectedNode('variableName', e.target.value);
+                          }
+                        }}
+                        className="p-2 bg-slate-950 border border-slate-800 rounded-xl text-white text-xs outline-none focus:border-indigo-500"
+                      >
+                        <option value="visitor_phone">📱 visitor_phone (WhatsApp / Direct Call)</option>
+                        <option value="visitor_email">✉️ visitor_email (Lead Email)</option>
+                        <option value="visitor_name">👤 visitor_name (Visitor Full Name)</option>
+                        <option value="city">🏙️ city (Target Location)</option>
+                        <option value="requirement">💼 requirement (Requested Service)</option>
+                        <option value="custom">✏️ Custom Variable Name</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={selectedNode.data.variableName || 'visitor_phone'}
+                        onChange={e => handleUpdateSelectedNode('variableName', e.target.value)}
+                        placeholder="variable_key"
+                        className="flex-1 p-2 bg-slate-950 border border-slate-800 rounded-xl text-white text-xs font-mono outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 bg-emerald-950/40 border border-emerald-800/50 rounded-xl text-[10.5px] text-emerald-300 space-y-1">
+                    <p className="font-semibold flex items-center gap-1">
+                      <Sparkles className="w-3 h-3 text-emerald-400" />
+                      Lead Outreach Synced
+                    </p>
+                    <p className="text-emerald-400/80 leading-relaxed">
+                      Captured answers automatically feed into the Admin Chat Inbox with 1-click WhatsApp and Direct Call actions.
+                    </p>
                   </div>
                 </div>
               )}
@@ -2385,96 +2457,15 @@ export const FlowBuilder: React.FC = () => {
       )}
 
       {/* ======================================================== */}
-      {/* INTERACTIVE LIVE BOT SIMULATOR DRAWER */}
+      {/* INTERACTIVE COSS UI CHAT BOT SIMULATOR (coss.com/ui/chat) */}
       {/* ======================================================== */}
-      {simulatorOpen && (
-        <div className="absolute inset-y-0 right-0 w-80 md:w-96 bg-white border-l border-slate-200 z-50 flex flex-col shadow-2xl animate-in slide-in-from-right duration-200">
-          <div className="p-3.5 bg-slate-900 text-white flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Bot className="w-5 h-5" />
-              <div>
-                <h4 className="font-bold text-xs">Live Flow Simulator</h4>
-                <p className="text-[10px] opacity-80">Test your bot flow in real-time</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={startSimulator}
-                className="text-white/80 hover:text-white p-1 rounded-lg"
-                title="Restart Simulation"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => setSimulatorOpen(false)}
-                className="text-white/80 hover:text-white p-1 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Simulator Message Stream */}
-          <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-slate-50">
-            {simMessages.map((m, idx) => {
-              if (m.sender === 'system') {
-                return (
-                  <div key={idx} className="text-center my-2">
-                    <span className="bg-slate-200 text-slate-700 text-[10px] px-2.5 py-1 rounded-full font-medium inline-block">
-                      {m.text}
-                    </span>
-                  </div>
-                );
-              }
-              const isUser = m.sender === 'user';
-              return (
-                <div key={idx} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
-                  <div
-                    className={`max-w-[85%] rounded-2xl p-3 text-xs leading-relaxed shadow-xs ${
-                      isUser
-                        ? 'bg-indigo-600 text-white rounded-br-xs'
-                        : 'bg-white border border-slate-200 text-slate-900 rounded-bl-xs'
-                    }`}
-                  >
-                    <p>{m.text}</p>
-                    {m.buttons && m.buttons.length > 0 && (
-                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
-                        {m.buttons.map((b, bIdx) => (
-                          <button
-                            key={bIdx}
-                            onClick={() => handleSimSelectButton(b)}
-                            className="bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-700 border border-indigo-200 text-[11px] px-2.5 py-1 rounded-full font-medium transition"
-                          >
-                            {b.text}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Simulator Input */}
-          <form onSubmit={handleSimSendInput} className="p-3 bg-white border-t border-slate-200 flex gap-2">
-            <input
-              type="text"
-              value={simInputText}
-              onChange={e => setSimInputText(e.target.value)}
-              placeholder="Type your response..."
-              className="flex-1 p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500 text-slate-900"
-            />
-            <button
-              type="submit"
-              disabled={!simInputText.trim()}
-              className="p-2 bg-indigo-600 text-white rounded-xl disabled:opacity-50"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
-        </div>
-      )}
+      <CossChatSimulator
+        isOpen={simulatorOpen}
+        onClose={() => setSimulatorOpen(false)}
+        flowName={flowName}
+        nodes={nodes}
+        edges={edges}
+      />
 
       {/* ======================================================== */}
       {/* PRE-BUILT TEMPLATES MODAL */}
@@ -2504,6 +2495,113 @@ export const FlowBuilder: React.FC = () => {
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* CREATE NEW WEBSITE WIDGET MODAL */}
+      {/* ======================================================== */}
+      {isNewWidgetModalOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl text-white animate-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-indigo-600/30 text-indigo-400 flex items-center justify-center font-bold">
+                  <Plus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm">Create New Website Widget</h3>
+                  <p className="text-[11px] text-slate-400">Generates isolated Widget ID & dedicated flow</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsNewWidgetModalOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateNewWidget} className="space-y-3.5 text-xs">
+              <div>
+                <label className="text-slate-300 font-bold block mb-1">
+                  Widget / Domain Name <span className="text-rose-400">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Courses Portal, E-Commerce Store"
+                  value={newWidgetForm.name}
+                  onChange={e => setNewWidgetForm({ ...newWidgetForm, name: e.target.value })}
+                  className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-slate-300 font-bold block mb-1">Header Title</label>
+                  <input
+                    type="text"
+                    value={newWidgetForm.title}
+                    onChange={e => setNewWidgetForm({ ...newWidgetForm, title: e.target.value })}
+                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-300 font-bold block mb-1">Bot Name</label>
+                  <input
+                    type="text"
+                    value={newWidgetForm.bot_name}
+                    onChange={e => setNewWidgetForm({ ...newWidgetForm, bot_name: e.target.value })}
+                    className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-slate-300 font-bold block mb-1">Brand Accent Color</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={newWidgetForm.brand_color}
+                    onChange={e => setNewWidgetForm({ ...newWidgetForm, brand_color: e.target.value })}
+                    className="w-8 h-8 rounded-lg border border-slate-700 cursor-pointer p-0.5 bg-transparent"
+                  />
+                  <input
+                    type="text"
+                    value={newWidgetForm.brand_color}
+                    onChange={e => setNewWidgetForm({ ...newWidgetForm, brand_color: e.target.value })}
+                    className="w-24 p-2 bg-slate-950 border border-slate-800 rounded-lg text-xs uppercase font-mono text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 bg-indigo-950/40 border border-indigo-800/40 rounded-xl text-[11px] text-indigo-300 flex items-start gap-2">
+                <Sparkles className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                <p>
+                  A unique ID will be generated for this widget. Changes to this canvas will only affect this specific website.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsNewWidgetModalOpen(false)}
+                  className="px-3.5 py-1.5 rounded-xl text-slate-400 hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingWidget || !newWidgetForm.name.trim()}
+                  className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {creatingWidget ? 'Creating...' : 'Create & Open Flow'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

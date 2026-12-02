@@ -9,16 +9,160 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Str;
 
 class ChatFlowController extends Controller
 {
+    /**
+     * Get list of all registered chat widgets with flow counts.
+     */
+    public function getWidgets(): JsonResponse
+    {
+        try {
+            $widgets = ChatWidget::withCount('flows')
+                ->orderBy('id', 'asc')
+                ->get()
+                ->map(fn (ChatWidget $w) => [
+                    'id' => $w->id,
+                    'uuid' => $w->uuid,
+                    'name' => $w->name,
+                    'title' => $w->title,
+                    'subtitle' => $w->subtitle,
+                    'brand_color' => $w->brand_color,
+                    'bot_name' => $w->bot_name,
+                    'is_active' => $w->is_active,
+                    'flows_count' => $w->flows_count,
+                    'created_at' => $w->created_at?->toIso8601String(),
+                ]);
+
+            if ($widgets->isEmpty()) {
+                $default = ChatWidget::getDefault();
+                $widgets = collect([[
+                    'id' => $default->id,
+                    'uuid' => $default->uuid,
+                    'name' => $default->name,
+                    'title' => $default->title,
+                    'subtitle' => $default->subtitle,
+                    'brand_color' => $default->brand_color,
+                    'bot_name' => $default->bot_name,
+                    'is_active' => $default->is_active,
+                    'flows_count' => 1,
+                    'created_at' => $default->created_at?->toIso8601String(),
+                ]]);
+            }
+
+            return response()->json([
+                'success' => true,
+                'widgets' => $widgets,
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => true,
+                'widgets' => [
+                    [
+                        'id' => 1,
+                        'uuid' => 'default-widget',
+                        'name' => 'Main Website Chat Widget',
+                        'title' => 'Live Support & Helpdesk',
+                        'subtitle' => 'Ask us anything! We typically reply instantly.',
+                        'brand_color' => '#4f46e5',
+                        'bot_name' => 'AI Assistant',
+                        'is_active' => true,
+                        'flows_count' => 1,
+                        'created_at' => now()->toIso8601String(),
+                    ],
+                ],
+            ]);
+        }
+    }
+
+    /**
+     * Create a brand-new widget with a globally unique ID and dedicated starter flow.
+     */
+    public function createWidget(Request $request): JsonResponse
+    {
+        if (! Auth::user()?->isAdmin()) {
+            return response()->json(['error' => 'Unauthorized. Only Admins can create widgets.'], 403);
+        }
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'title' => ['required', 'string', 'max:255'],
+            'brand_color' => ['nullable', 'string', 'max:30'],
+            'bot_name' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $uuid = 'wid_'.strtolower(Str::random(12));
+
+        $widget = ChatWidget::create([
+            'uuid' => $uuid,
+            'name' => $validated['name'],
+            'brand_color' => $validated['brand_color'] ?? '#4f46e5',
+            'title' => $validated['title'],
+            'subtitle' => 'Ask us anything! We typically reply instantly.',
+            'bot_name' => $validated['bot_name'] ?? 'AI Assistant',
+            'avatar_url' => null,
+            'launcher_icon' => 'chat',
+            'position' => 'bottom-right',
+            'pre_chat_form_enabled' => false,
+            'pre_chat_fields' => [
+                'name' => ['enabled' => true, 'required' => true, 'label' => 'Your Name'],
+                'email' => ['enabled' => true, 'required' => true, 'label' => 'Email Address'],
+                'phone' => ['enabled' => false, 'required' => false, 'label' => 'Phone Number'],
+            ],
+            'sound_enabled' => true,
+            'offline_mode_enabled' => true,
+            'offline_message' => "We're currently away! Leave a message with your email and our team will get back to you shortly.",
+            'business_hours' => [
+                'enabled' => false,
+                'start' => '09:00',
+                'end' => '18:00',
+                'timezone' => 'UTC',
+                'days' => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+            ],
+            'is_active' => true,
+        ]);
+
+        // Seed dedicated starter flow for this widget
+        ChatbotFlow::createDefaultFlow($widget->id);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'New chat widget created successfully with unique ID: '.$uuid,
+            'widget' => $widget,
+        ]);
+    }
+
+    /**
+     * Delete a custom chat widget.
+     */
+    public function deleteWidget(Request $request, int $id): JsonResponse
+    {
+        if (! Auth::user()?->isAdmin()) {
+            return response()->json(['error' => 'Unauthorized. Only Admins can delete widgets.'], 403);
+        }
+
+        $widget = ChatWidget::findOrFail($id);
+        if ($widget->uuid === 'default-widget' || ChatWidget::count() <= 1) {
+            return response()->json(['error' => 'Cannot delete default primary widget.'], 422);
+        }
+
+        $widget->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Widget deleted successfully.',
+        ]);
+    }
+
     /**
      * Get chatbot flows for the widget.
      */
     public function getFlows(Request $request): JsonResponse
     {
-        $widgetUuid = $request->query('widget_id');
-        $widget = $widgetUuid ? ChatWidget::where('uuid', $widgetUuid)->first() : ChatWidget::getDefault();
+        $widgetUuid = $request->query('widget_uuid') ?: $request->query('widget_id');
+        $widget = $widgetUuid ? ChatWidget::where('uuid', $widgetUuid)->first() : null;
 
         if (! $widget) {
             $widget = ChatWidget::getDefault();
@@ -46,6 +190,9 @@ class ChatFlowController extends Controller
                 'id' => $widget->id,
                 'uuid' => $widget->uuid,
                 'name' => $widget->name,
+                'title' => $widget->title,
+                'brand_color' => $widget->brand_color,
+                'bot_name' => $widget->bot_name,
             ],
         ]);
     }
@@ -61,6 +208,8 @@ class ChatFlowController extends Controller
 
         $validated = $request->validate([
             'id' => ['nullable', 'integer'],
+            'widget_uuid' => ['nullable', 'string'],
+            'widget_id' => ['nullable', 'string'],
             'name' => ['required', 'string', 'max:255'],
             'description' => ['nullable', 'string', 'max:1000'],
             'trigger_type' => ['nullable', 'string', 'max:50'],
@@ -69,7 +218,12 @@ class ChatFlowController extends Controller
             'is_active' => ['nullable', 'boolean'],
         ]);
 
-        $widget = ChatWidget::getDefault();
+        $widgetUuid = $validated['widget_uuid'] ?? ($validated['widget_id'] ?? null);
+        $widget = $widgetUuid ? ChatWidget::where('uuid', $widgetUuid)->first() : null;
+        if (! $widget) {
+            $widget = ChatWidget::getDefault();
+        }
+
         $nodes = $validated['canvas_data']['nodes'] ?? [];
 
         // Build compiled execution lookup graph
@@ -268,7 +422,48 @@ class ChatFlowController extends Controller
      */
     public function getWidgetSettings(Request $request): JsonResponse
     {
-        $widget = ChatWidget::getDefault();
+        try {
+            $widgetUuid = $request->query('widget_uuid') ?: $request->query('widget_id');
+            $widget = $widgetUuid ? ChatWidget::where('uuid', $widgetUuid)->first() : null;
+            if (! $widget) {
+                $widget = ChatWidget::getDefault();
+            }
+        } catch (\Throwable $e) {
+            try {
+                Config::set('database.default', 'sqlite');
+                $widget = ChatWidget::getDefault();
+            } catch (\Throwable $e2) {
+                $widget = (object) [
+                    'id' => 1,
+                    'uuid' => 'default-widget',
+                    'name' => 'Main Website Chat Widget',
+                    'brand_color' => '#4f46e5',
+                    'title' => 'Live Support & Helpdesk',
+                    'subtitle' => 'Ask us anything! We typically reply instantly.',
+                    'bot_name' => 'AI Assistant',
+                    'avatar_url' => null,
+                    'launcher_icon' => 'chat',
+                    'position' => 'bottom-right',
+                    'pre_chat_form_enabled' => false,
+                    'pre_chat_fields' => [
+                        'name' => ['enabled' => true, 'required' => true, 'label' => 'Your Name'],
+                        'email' => ['enabled' => true, 'required' => true, 'label' => 'Email Address'],
+                        'phone' => ['enabled' => false, 'required' => false, 'label' => 'Phone Number'],
+                    ],
+                    'sound_enabled' => true,
+                    'offline_mode_enabled' => true,
+                    'offline_message' => "We're currently away! Leave a message with your email and our team will get back to you shortly.",
+                    'business_hours' => [
+                        'enabled' => false,
+                        'start' => '09:00',
+                        'end' => '18:00',
+                        'timezone' => 'UTC',
+                        'days' => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+                    ],
+                    'is_active' => true,
+                ];
+            }
+        }
 
         return response()->json([
             'success' => true,
@@ -285,7 +480,11 @@ class ChatFlowController extends Controller
             return response()->json(['error' => 'Unauthorized. Only Admins can modify widget settings.'], 403);
         }
 
-        $widget = ChatWidget::getDefault();
+        $widgetUuid = $request->input('uuid') ?: ($request->input('widget_uuid') ?: $request->input('widget_id'));
+        $widget = $widgetUuid ? ChatWidget::where('uuid', $widgetUuid)->first() : null;
+        if (! $widget) {
+            $widget = ChatWidget::getDefault();
+        }
 
         $validated = $request->validate([
             'name' => ['nullable', 'string', 'max:255'],
