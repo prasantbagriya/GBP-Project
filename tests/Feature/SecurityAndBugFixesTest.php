@@ -113,11 +113,12 @@ class SecurityAndBugFixesTest extends TestCase
             ->assertJsonPath('rules.minStarRating', 5)
             ->assertJsonPath('rules.customInstructions', 'Instructions for Branch A only.');
 
-        // 2. Query Profile B (which has not had rules saved): must be disabled by default and NOT inherit Branch A's custom instructions or 5-star rule
+        // 2. Query Profile B (which has not had rules saved): must use defaults (enabled = true, minStarRating = 1) and NOT inherit Branch A's custom instructions or 5-star rule
         $resB = $this->getJson('/api/settings/ai-rules?locationName=locations/branch-b');
         $resB->assertStatus(200)
-            ->assertJsonPath('rules.enabled', false)
-            ->assertJsonPath('rules.minStarRating', 1);
+            ->assertJsonPath('rules.enabled', true)
+            ->assertJsonPath('rules.minStarRating', 1)
+            ->assertJsonPath('rules.replyLength', 'standard');
 
         // 3. Configure Profile B separately: enabled = true, minStarRating = 2
         $resSaveB = $this->postJson('/api/settings/ai-rules', [

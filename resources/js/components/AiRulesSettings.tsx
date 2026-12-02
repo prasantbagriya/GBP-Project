@@ -47,7 +47,7 @@ export const AiRulesSettings: React.FC<AiRulesSettingsProps> = ({ onRulesUpdated
     contactEmail: '',
     customInstructions: 'Always maintain maximum respect and highlight our dedication to student success and discipline.',
     model: 'gemini-2.5-flash',
-    replyLength: 'detailed',
+    replyLength: 'standard',
     thinkingBudget: 0,
     temperature: 0.85
   });
@@ -131,7 +131,7 @@ export const AiRulesSettings: React.FC<AiRulesSettingsProps> = ({ onRulesUpdated
       contactEmail: '',
       customInstructions: 'Always maintain maximum respect and highlight our dedication to student success and discipline.',
       model: 'gemini-2.5-flash',
-      replyLength: 'detailed',
+      replyLength: 'standard',
       thinkingBudget: 0,
       temperature: 0.85
     });
@@ -659,19 +659,19 @@ export const AiRulesSettings: React.FC<AiRulesSettingsProps> = ({ onRulesUpdated
                 type="button"
                 onClick={() => setRules({ ...rules, replyLength: opt.id as any })}
                 className={`p-2 rounded-md border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
-                  (rules.replyLength || 'detailed') === opt.id
+                  (rules.replyLength || 'standard') === opt.id
                     ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                 }`}
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <FileText className={`w-3.5 h-3.5 shrink-0 ${
-                    (rules.replyLength || 'detailed') === opt.id ? 'text-indigo-200' : 'text-slate-400'
+                    (rules.replyLength || 'standard') === opt.id ? 'text-indigo-200' : 'text-slate-400'
                   }`} />
                   <span className="text-xs font-bold truncate">{opt.label}</span>
                 </div>
                 <span className={`text-[10px] font-semibold shrink-0 ${
-                  (rules.replyLength || 'detailed') === opt.id ? 'text-indigo-100' : 'text-slate-400'
+                  (rules.replyLength || 'standard') === opt.id ? 'text-indigo-100' : 'text-slate-400'
                 }`}>
                   {opt.tokens}
                 </span>

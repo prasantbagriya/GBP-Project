@@ -2176,7 +2176,7 @@ class GoogleBusinessController extends Controller
         }
 
         // Dynamically configure length and tokens based on rules
-        $replyLength = $rules['replyLength'] ?? 'detailed';
+        $replyLength = $rules['replyLength'] ?? 'standard';
         $maxOutputTokens = match ($replyLength) {
             'concise' => 350,
             'standard' => 600,
@@ -5146,7 +5146,7 @@ class GoogleBusinessController extends Controller
             'contactEmail' => '',
             'customInstructions' => 'Always maintain maximum respect and highlight our dedication to excellence and student success.',
             'model' => 'gemini-2.5-flash',
-            'replyLength' => 'detailed',
+            'replyLength' => 'standard',
             'thinkingBudget' => 0,
             'temperature' => 0.85,
         ];
@@ -5198,9 +5198,9 @@ class GoogleBusinessController extends Controller
                 }
             }
 
-            // If this profile hasn't had its rules explicitly customized yet, default to disabled
+            // If this profile hasn't had its rules explicitly customized yet, use default enabled (ON)
             if (! $hasLocationRules) {
-                $saved['enabled'] = false;
+                $saved['enabled'] = $defaults['enabled'];
             }
         }
 
