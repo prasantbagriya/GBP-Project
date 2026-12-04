@@ -2526,8 +2526,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   try {
                     const res = await fetch(`/api/gbp/review-link?locationName=${encodeURIComponent(locName)}`);
                     const data = await res.json();
-                    if (data.reviewLink || data.writeReviewUrl) {
-                      setOfficialReviewUrl(data.writeReviewUrl || data.reviewLink);
+                    if (data.reviewUrl || data.writeReviewUrl || data.reviewLink) {
+                      setOfficialReviewUrl(data.writeReviewUrl || data.reviewUrl || data.reviewLink);
                     }
                   } catch {
                     // Ignore

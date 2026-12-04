@@ -1385,6 +1385,7 @@ class GoogleBusinessController extends Controller
         }
 
         $forceRefresh = $request->boolean('refresh', false);
+        $continueSync = $request->boolean('continue_sync', false);
         $locKey = 'gbp_reviews_'.md5($locationParam);
 
         $tz = 'Asia/Kolkata';
@@ -1450,6 +1451,8 @@ class GoogleBusinessController extends Controller
                     'reviews' => $cachedReviews,
                     'averageRating' => $cachedAvg ?? 5.0,
                     'totalReviewCount' => $cached['totalReviewCount'] ?? ($reportTotal ?? count($cachedReviews)),
+                    'syncedReviewCount' => count($cachedReviews),
+                    'hasMorePages' => ! empty($cached['nextPageToken']),
                     'todayReviewsCount' => $finalToday,
                     'cached' => true,
                     'allTime' => true,
@@ -1462,10 +1465,10 @@ class GoogleBusinessController extends Controller
             $existingReviews = (is_array($cached) && ! empty($cached['reviews'])) ? $cached['reviews'] : [];
 
             $allRawReviews = [];
-            $pageToken = null;
+            $pageToken = ($continueSync && is_array($cached) && ! empty($cached['nextPageToken'])) ? $cached['nextPageToken'] : null;
             $googleTotalCount = null;
             $googleAvgRating = null;
-            $maxPages = empty($existingReviews) ? 20 : 8;
+            $maxPages = empty($existingReviews) ? 20 : ($continueSync ? 15 : 8);
             $loopStart = microtime(true);
             $page = 0;
 
@@ -1519,7 +1522,7 @@ class GoogleBusinessController extends Controller
             }
 
             // Merge with existing reviews while automatically pruning deleted reviews
-            $hasMoreGooglePages = ! empty($pageToken);
+            $hasMoreGooglePages = ! empty($pageToken) || $continueSync;
             $reviews = $this->mergeReviewsWithCache($reviews, $existingReviews, $hasMoreGooglePages);
 
             // Calculate genuine average rating directly from reviews if Google API returned null
@@ -1537,6 +1540,7 @@ class GoogleBusinessController extends Controller
                 'reviews' => $reviews,
                 'averageRating' => $finalAvgRating,
                 'totalReviewCount' => $googleTotalCount ?? ($cached['totalReviewCount'] ?? count($reviews)),
+                'nextPageToken' => $pageToken ?: null,
                 'savedAt' => now()->toIso8601String(),
             ];
             $this->saveServerData($locKey, $cachePayload);
@@ -1581,6 +1585,8 @@ class GoogleBusinessController extends Controller
                 'reviews' => $reviews,
                 'averageRating' => $cachePayload['averageRating'] ?? ($reportRating ?? 5.0),
                 'totalReviewCount' => $cachePayload['totalReviewCount'] ?? ($reportTotal ?? count($reviews)),
+                'syncedReviewCount' => count($reviews),
+                'hasMorePages' => ! empty($pageToken),
                 'todayReviewsCount' => $effectiveTodayCount,
                 'allTime' => true,
             ]);
@@ -4237,16 +4243,20 @@ class GoogleBusinessController extends Controller
         $description = $request->input('description', '');
 
         try {
-            // Read current serviceItems
+            // Read current serviceItems and primaryCategory
             $getRes = Http::withToken($accessToken)
                 ->get("https://mybusinessbusinessinformation.googleapis.com/v1/{$v1Name}", [
-                    'readMask' => 'serviceItems',
+                    'readMask' => 'serviceItems,categories',
                 ]);
             $currentItems = $getRes->json('serviceItems', []);
+            $resolvedCategory = $category;
+            if (! str_starts_with((string) $resolvedCategory, 'categories/')) {
+                $resolvedCategory = $getRes->json('categories.primaryCategory.name') ?: $category;
+            }
 
             $newItem = [
                 'freeFormServiceItem' => [
-                    'category' => $category,
+                    'category' => $resolvedCategory,
                     'label' => [
                         'displayName' => $name,
                         'description' => $description,

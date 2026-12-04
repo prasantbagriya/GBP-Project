@@ -292,8 +292,8 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({
     const numTotalLength = safeReviews.length;
     const growth = safeTodayReviews.length;
     const growthPct = numTotalLength > 0 ? Math.round((growth / numTotalLength) * 100) : 0;
-    const numRating = Number(avgRating) || 4.8;
-    const numReplyRate = Number(responseRate) || 95;
+    const numRating = Number(avgRating) || 0;
+    const numReplyRate = Number(responseRate) || 0;
     const numRepliedLength = safeRepliedReviews.length;
     const numPendingLength = safePendingReviews.length;
 

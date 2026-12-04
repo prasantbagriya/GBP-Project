@@ -116,10 +116,20 @@ export const StarDistributionDonut: React.FC<StarDistributionDonutProps> = ({
 
           <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-md text-xs font-bold shadow-2xs whitespace-nowrap shrink-0">
             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>NPS: {npsScore > 0 ? `+${npsScore}` : npsScore} ({npsScore >= 70 ? 'World Class' : npsScore >= 40 ? 'Healthy' : 'Needs Care'})</span>
+            <span>NRS: {npsScore > 0 ? `+${npsScore}` : npsScore} ({npsScore >= 70 ? 'World Class' : npsScore >= 40 ? 'Healthy' : 'Needs Care'})</span>
           </div>
         </div>
       </div>
+
+      {currentTotal > 0 && ratingsTotal < currentTotal && (
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-md bg-indigo-50/70 border border-indigo-200/80 text-[11px] text-indigo-800 font-medium">
+          <span>
+            {ratingsTotal === 0
+              ? `Google Total: ${currentTotal.toLocaleString()} reviews — Syncing star breakdown...`
+              : `Synced ${ratingsTotal.toLocaleString()} of ${currentTotal.toLocaleString()} Google reviews for star breakdown`}
+          </span>
+        </div>
+      )}
 
       {/* Middle Row: Donut Chart on Left + 5 Star Progress Bars on Right */}
       <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6 py-1">

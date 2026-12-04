@@ -1473,18 +1473,19 @@ class MapRankController extends Controller
         }
 
         // If no unreplied reviews found in cache, fetch live page 1 from Google API
-        if (empty($unreplied) && str_contains($locationName, 'accounts/') && str_contains($locationName, '/locations/')) {
+        $v4LocationName = $gbpController->resolveLocationV4Name($locationName);
+        if (empty($unreplied) && $v4LocationName) {
             $accessToken = $gbpController->resolveAccessToken();
             if ($accessToken) {
                 try {
                     $revRes = Http::withoutVerifying()
                         ->timeout(8)
                         ->withToken($accessToken)
-                        ->get("https://mybusiness.googleapis.com/v4/{$locationName}/reviews", ['pageSize' => 50]);
+                        ->get("https://mybusiness.googleapis.com/v4/{$v4LocationName}/reviews", ['pageSize' => 50]);
                     if ($revRes->successful()) {
                         $fresh = [];
                         foreach ($revRes->json('reviews', []) as $rawRev) {
-                            $formatted = $gbpController->formatRawGoogleReview($rawRev, $locationName);
+                            $formatted = $gbpController->formatRawGoogleReview($rawRev, $v4LocationName);
                             $fresh[] = $formatted;
                             if (empty($formatted['reviewReply']['comment'])) {
                                 $unreplied[] = $formatted;
@@ -1518,6 +1519,7 @@ class MapRankController extends Controller
 
         $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
         $model = config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
+        $aiBudgetDeadline = microtime(true) + 15.0;
 
         $drafts = [];
         foreach ($selected as $rev) {
@@ -1528,7 +1530,7 @@ class MapRankController extends Controller
             $reviewId = (string) ($rev['reviewId'] ?? basename($reviewName));
 
             $draftText = '';
-            if (! empty($apiKey)) {
+            if (! empty($apiKey) && microtime(true) < $aiBudgetDeadline) {
                 $kwInstruction = ($includeKeyword && $keyword !== '')
                     ? "Naturally weave the phrase \"{$keyword}\" once into the reply ONLY if it fits the reviewer's context politely and naturally (never force it into a 1-2 star complaint)."
                     : 'Do NOT force any SEO keyword; focus purely on a warm, authentic human response.';

@@ -696,7 +696,12 @@ export default function App() {
     }
   };
 
-  const fetchReviews = async (locationName: string, refresh: boolean = false) => {
+  const fetchReviews = async (
+    locationName: string,
+    refresh: boolean = false,
+    continueSync: boolean = false,
+    batchCount: number = 0
+  ) => {
     if (!locationName) {
       setReviews([]);
       setAllTimeTotalReviews(0);
@@ -705,7 +710,10 @@ export default function App() {
       return;
     }
     try {
-      const res = await fetch(`/api/gbp/reviews?locationName=${encodeURIComponent(locationName)}${refresh ? '&refresh=true' : ''}`);
+      const qs = new URLSearchParams({ locationName });
+      if (refresh) qs.set('refresh', 'true');
+      if (continueSync) qs.set('continue_sync', 'true');
+      const res = await fetch(`/api/gbp/reviews?${qs.toString()}`);
       if (res.ok) {
         const data = await res.json();
         const revList = (data.reviews || []).slice().sort((a: any, b: any) => {
@@ -728,17 +736,24 @@ export default function App() {
         } else {
           setAllTimeAverageRating(0);
         }
-      } else {
+
+        // Automatically continue syncing remaining Google review pages in background batches
+        if (data.hasMorePages && batchCount < 4) {
+          void fetchReviews(locationName, true, true, batchCount + 1);
+        }
+      } else if (!continueSync) {
         setReviews([]);
         setAllTimeTotalReviews(0);
         setAllTimeAverageRating(0);
         setServerTodayReviewsCount(0);
       }
     } catch (err) {
-      setReviews([]);
-      setAllTimeTotalReviews(0);
-      setAllTimeAverageRating(0);
-      setServerTodayReviewsCount(0);
+      if (!continueSync) {
+        setReviews([]);
+        setAllTimeTotalReviews(0);
+        setAllTimeAverageRating(0);
+        setServerTodayReviewsCount(0);
+      }
     }
   };
 
@@ -858,7 +873,7 @@ export default function App() {
 
     // 2. Fallback popup if GIS is blocked or loading
     try {
-      const res = await fetch('/api/auth/url');
+      const res = await fetch('/api/gbp/auth-url');
       const { url } = await res.json();
       if (url) {
         window.open(url, 'google_auth', 'width=600,height=700');
@@ -3833,8 +3848,11 @@ export default function App() {
                         </span>
                         <button 
                           onClick={async () => {
-                            await fetch(`/api/gbp/services/${srv.id}`, { method: 'DELETE' });
-                            setServices(prev => prev.filter(s => s.id !== srv.id));
+                            const locParam = activeLoc?.name ? `?locationName=${encodeURIComponent(activeLoc.name)}` : '';
+                            const res = await fetch(`/api/gbp/services/${srv.id}${locParam}`, { method: 'DELETE' });
+                            if (res.ok) {
+                              setServices(prev => prev.filter(s => s.id !== srv.id));
+                            }
                           }}
                           className="text-slate-400 hover:text-red-500 p-1"
                         >
