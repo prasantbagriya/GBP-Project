@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   MapPin,
   Plus,
@@ -27,7 +28,6 @@ import {
   ZoomOut,
   RotateCcw,
   Building2,
-  Sparkles,
 } from 'lucide-react';
 import { Location, MapRankCampaign, MapRankScan, MapRankGridPoint } from '../types';
 
@@ -65,6 +65,23 @@ function getPresetCoordsForBusiness(businessName?: string): { lat: number; lng: 
   const found = PROFILE_COORDINATE_PRESETS.find(p => lower.includes(p.match));
   return found ? { lat: found.lat, lng: found.lng } : null;
 }
+
+const staggerContainer = {
+  hidden: { opacity: 0 },
+  visible: {
+    opacity: 1,
+    transition: { staggerChildren: 0.045 },
+  },
+};
+
+const staggerItem = {
+  hidden: { opacity: 0, y: 8 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.22, ease: 'easeOut' as const },
+  },
+};
 
 const TILE_SIZE = 256;
 
@@ -217,7 +234,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       }
     }
 
-    // Sort profiles: profiles with campaigns first, then alphabetically
     return Array.from(map.values()).sort((a, b) => {
       if (b.campaigns.length !== a.campaigns.length) {
         return b.campaigns.length - a.campaigns.length;
@@ -281,7 +297,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     fetchCampaigns(false);
   }, []);
 
-  // Ensure a valid profile is selected once profiles load
   useEffect(() => {
     if (profiles.length === 0) return;
     if (selectedProfileKey && profiles.some(p => p.profileKey === selectedProfileKey)) return;
@@ -508,7 +523,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
       if (data.queued_for_worker && data.scan?.uuid) {
         setActiveScan(data.scan);
-        setStatusBanner('Scan queued! Your local PC Playwright worker is scanning Google Maps and syncing live results...');
+        setStatusBanner('Scan queued — local PC Playwright worker is scanning Google Maps and syncing results.');
         const scanUuid = data.scan.uuid;
         let finished = false;
 
@@ -685,7 +700,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       return 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700';
     }
     if (rank <= 3) {
-      return 'bg-emerald-500 text-white border-emerald-600 hover:bg-emerald-600';
+      return 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700';
     }
     if (rank <= 10) {
       return 'bg-amber-400 text-slate-950 border-amber-500 hover:bg-amber-500';
@@ -734,32 +749,37 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const centerCoordIndex = activeScan ? Math.floor(activeScan.grid_size / 2) : -1;
 
   return (
-    <div className="space-y-5">
-      {/* STEP 1: HEADER & GBP PROFILE SELECTOR */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-linear-to-br from-rose-500 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+    <motion.div
+      variants={staggerContainer}
+      initial="hidden"
+      animate="visible"
+      className="space-y-4"
+    >
+      {/* HEADER + PROFILE SELECTOR */}
+      <motion.section variants={staggerItem} className="card p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-600 flex items-center justify-center shrink-0">
               <MapPin className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900">MapRank Pro</h2>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  Profile-Based Local Rank Tracker
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 tracking-tight">MapRank Pro</h2>
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                  Local Geo-Grid
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Step 1: Select a GBP Profile · Step 2: Add & choose keywords · Step 3: View street-level Geo-Grid report.
+                Profile-level Google Maps rank tracking, Share of Local Voice, and competitor intelligence.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => fetchCampaigns(true)}
-              className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -767,7 +787,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
             <button
               type="button"
               onClick={() => openAddKeywordsModal(selectedProfile)}
-              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
+              className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Keywords</span>
@@ -775,103 +795,112 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
           </div>
         </div>
 
-        {/* Profile Cards Strip */}
-        <div className="pt-3 border-t border-slate-100 space-y-2">
+        {/* Business Profiles Grid (Staggered) */}
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-              <Building2 className="w-3.5 h-3.5 text-indigo-500" />
-              <span>1. Select Business Profile ({profiles.length})</span>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-slate-400" />
+              <span>Business Profiles ({profiles.length})</span>
             </span>
           </div>
 
           {profiles.length === 0 ? (
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500 flex items-center justify-between">
-              <span>No GBP profiles connected yet. Add a custom profile & keywords to start tracking.</span>
+            <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500 flex items-center justify-between">
+              <span>No GBP profiles found. Add a profile and keywords to start tracking.</span>
               <button
                 type="button"
                 onClick={() => openAddKeywordsModal(null)}
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold text-[11px] cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-indigo-600 text-white font-semibold text-xs cursor-pointer"
               >
-                + Add Profile
+                Add Profile
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+            <motion.div
+              variants={staggerContainer}
+              initial="hidden"
+              animate="visible"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2"
+            >
               {profiles.map(profile => {
                 const isSelected = selectedProfile?.profileKey === profile.profileKey;
-                const rankedCount = profile.campaigns.filter(c => c.last_avg_rank !== null && c.last_avg_rank !== undefined).length;
+                const rankedCount = profile.campaigns.filter(
+                  c => c.last_avg_rank !== null && c.last_avg_rank !== undefined
+                ).length;
+
                 return (
-                  <button
+                  <motion.button
                     key={profile.profileKey}
+                    variants={staggerItem}
                     type="button"
                     onClick={() => handleSelectProfile(profile)}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer flex flex-col justify-between gap-1.5 ${
                       isSelected
-                        ? 'bg-indigo-50/80 border-indigo-500 ring-2 ring-indigo-500/20 shadow-xs'
-                        : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                        ? 'bg-indigo-50/70 border-indigo-300 ring-1 ring-indigo-500/20'
+                        : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/70'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className={`text-xs font-bold truncate ${isSelected ? 'text-indigo-950' : 'text-slate-900'}`}>
+                        <p className={`text-xs font-semibold truncate ${isSelected ? 'text-indigo-950' : 'text-slate-900'}`}>
                           {profile.business_name}
                         </p>
-                        <p className="text-[10px] text-slate-500 truncate mt-0.5">
-                          {profile.category || profile.address || (profile.location_name ? 'Connected GBP Profile' : 'Custom Profile')}
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {profile.category || profile.address || (profile.location_name ? 'GBP Location' : 'Custom Profile')}
                         </p>
                       </div>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                          isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tabular-nums shrink-0 ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-100 text-slate-600'
                         }`}
                       >
                         {profile.campaigns.length} KW
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1.5 border-t border-slate-100">
-                      <span>{rankedCount} scanned</span>
-                      {isSelected && <span className="text-indigo-600 font-bold">Active Profile</span>}
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-100">
+                      <span className="tabular-nums">{rankedCount} scanned</span>
+                      {isSelected && <span className="text-indigo-600 font-semibold">Selected</span>}
                     </div>
-                  </button>
+                  </motion.button>
                 );
               })}
-            </div>
+            </motion.div>
           )}
         </div>
 
-        {/* STEP 2: KEYWORDS FOR SELECTED PROFILE */}
+        {/* Profile Keywords Strip */}
         {selectedProfile && (
           <div className="pt-3 border-t border-slate-100 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Search className="w-3.5 h-3.5 text-emerald-600" />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                <Search className="w-3.5 h-3.5 text-slate-400" />
                 <span>
-                  2. Keywords for "{selectedProfile.business_name}" ({profileCampaigns.length})
+                  Tracked Keywords — {selectedProfile.business_name} ({profileCampaigns.length})
                 </span>
               </span>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openAddKeywordsModal(selectedProfile)}
-                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Add Keywords to this Profile</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => openAddKeywordsModal(selectedProfile)}
+                className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Keywords</span>
+              </button>
             </div>
 
             {profileCampaigns.length === 0 ? (
-              <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="text-xs text-slate-600">
-                  No keywords added yet for <strong>{selectedProfile.business_name}</strong>. Add one or multiple keywords to track rankings!
-                </div>
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-dashed border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <span className="text-xs text-slate-600">
+                  No keywords tracked yet for <strong>{selectedProfile.business_name}</strong>.
+                </span>
                 <button
                   type="button"
                   onClick={() => openAddKeywordsModal(selectedProfile)}
-                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add First Keyword</span>
@@ -887,47 +916,47 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     <div
                       key={c.uuid}
                       onClick={() => handleSelectCampaign(c)}
-                      className={`group rounded-xl border px-3 py-2 flex items-center gap-2.5 cursor-pointer transition-all ${
+                      className={`rounded-lg border px-3 py-1.5 flex items-center gap-2.5 cursor-pointer transition-colors ${
                         active
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                          ? 'bg-slate-900 text-white border-slate-900'
                           : 'bg-white text-slate-800 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
                       }`}
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-bold truncate max-w-[220px]">{c.keyword}</span>
+                          <span className="text-xs font-semibold truncate max-w-[220px]">{c.keyword}</span>
                           {c.last_avg_rank !== null && c.last_avg_rank !== undefined && (
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
-                                active ? 'bg-emerald-500 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
+                                active ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                               }`}
                             >
                               #{c.last_avg_rank}
                             </span>
                           )}
                         </div>
-                        <p className={`text-[10px] ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                        <p className={`text-[10px] tabular-nums ${active ? 'text-slate-300' : 'text-slate-400'}`}>
                           {c.grid_size}×{c.grid_size} · {c.radius_km}km
                           {c.last_solv_score !== null && c.last_solv_score !== undefined ? ` · SoLV ${c.last_solv_score}%` : ''}
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1 pl-1 border-l border-slate-200/30" onClick={e => e.stopPropagation()}>
+                      <div className="flex items-center gap-1 pl-1.5 border-l border-slate-200/20" onClick={e => e.stopPropagation()}>
                         {isConfirming ? (
                           <>
                             <button
                               type="button"
                               onClick={() => handleDeleteCampaign(c.uuid)}
-                              className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                              className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold cursor-pointer"
                             >
-                              Del
+                              Delete
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteUuid(null)}
                               className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] cursor-pointer"
                             >
-                              No
+                              Cancel
                             </button>
                           </>
                         ) : (
@@ -936,19 +965,19 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                               type="button"
                               onClick={() => handleRunScan(c.uuid)}
                               disabled={!!scanningUuid}
-                              className={`p-1.5 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-50 ${
+                              className={`p-1 rounded-md cursor-pointer disabled:opacity-50 ${
                                 active
-                                  ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
-                                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                  : 'bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700'
                               }`}
-                              title="Run Live Scan"
+                              title="Run Scan"
                             >
                               {isScanningThis ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3 fill-current" />}
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteUuid(c.uuid)}
-                              className={`p-1.5 rounded-lg cursor-pointer ${
+                              className={`p-1 rounded-md cursor-pointer ${
                                 active ? 'text-slate-400 hover:text-rose-400' : 'text-slate-400 hover:text-rose-600'
                               }`}
                               title="Delete Keyword"
@@ -965,70 +994,87 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
             )}
           </div>
         )}
-      </div>
+      </motion.section>
 
-      {statusBanner && (
-        <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />
-            <span className="font-medium">{statusBanner}</span>
-          </div>
-          <button onClick={() => setStatusBanner(null)} className="text-indigo-500 hover:text-indigo-700 cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      <AnimatePresence>
+        {statusBanner && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />
+              <span className="font-medium">{statusBanner}</span>
+            </div>
+            <button onClick={() => setStatusBanner(null)} className="text-indigo-500 hover:text-indigo-700 cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </motion.div>
+        )}
 
-      {errorMsg && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-          <button onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+        {errorMsg && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <button onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* STEP 3: REPORT FOR SELECTED PROFILE + KEYWORD */}
+      {/* REPORT SECTION */}
       {loading && campaigns.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-16 text-center text-slate-400 text-xs space-y-2 shadow-xs">
-          <RefreshCw className="w-6 h-6 animate-spin mx-auto text-indigo-500" />
-          <p>Loading profile rank reports...</p>
-        </div>
+        <motion.div variants={staggerItem} className="card p-14 text-center text-slate-400 text-xs space-y-2">
+          <RefreshCw className="w-5 h-5 animate-spin mx-auto text-indigo-500" />
+          <p>Loading rank reports...</p>
+        </motion.div>
       ) : !selectedCampaign ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3 shadow-xs">
-          <div className="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
-            <Target className="w-7 h-7" />
+        <motion.div variants={staggerItem} className="card p-12 text-center space-y-3">
+          <div className="w-11 h-11 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+            <Target className="w-5 h-5" />
           </div>
           <div>
-            <p className="text-base font-bold text-slate-800">
-              {selectedProfile ? `Add Keywords for "${selectedProfile.business_name}"` : 'Select a Profile & Add Keywords'}
+            <p className="text-sm font-bold text-slate-800">
+              {selectedProfile ? `No keywords for ${selectedProfile.business_name}` : 'Select a Profile'}
             </p>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-              Add one or multiple target keywords under this profile to generate street-level Geo-Grid ranking reports.
+              Add one or more target keywords to generate a Geo-Grid rank report for this profile.
             </p>
           </div>
           <button
             type="button"
             onClick={() => openAddKeywordsModal(selectedProfile)}
-            className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-9 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5" />
             <span>Add Keywords</span>
           </button>
-        </div>
+        </motion.div>
       ) : (
-        <>
-          {/* Report Action Bar for Active Keyword */}
-          <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 flex-wrap text-xs">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">3. Rank Report:</span>
+        <motion.div
+          key={selectedCampaign.uuid}
+          variants={staggerContainer}
+          initial="hidden"
+          animate="visible"
+          className="space-y-4"
+        >
+          {/* Active Keyword Toolbar */}
+          <motion.div variants={staggerItem} className="card px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap text-xs">
               <span className="font-bold text-slate-900">{selectedCampaign.business_name}</span>
-              <span className="text-slate-300">→</span>
-              <span className="px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold">
-                "{selectedCampaign.keyword}"
+              <span className="text-slate-300">/</span>
+              <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200/70 font-semibold">
+                {selectedCampaign.keyword}
               </span>
             </div>
 
@@ -1039,7 +1085,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   <select
                     value={activeScan?.uuid || ''}
                     onChange={e => loadScanDetails(e.target.value)}
-                    className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 font-medium text-slate-700 outline-none max-w-[220px]"
+                    className="h-8 text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 font-medium text-slate-700 outline-none max-w-[210px]"
                   >
                     {selectedCampaign.scans.map(s => (
                       <option key={s.uuid} value={s.uuid}>
@@ -1057,7 +1103,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 type="button"
                 onClick={() => handleRunScan(selectedCampaign.uuid)}
                 disabled={!!scanningUuid}
-                className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50 cursor-pointer transition-colors"
+                className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors"
               >
                 {scanningUuid === selectedCampaign.uuid ? (
                   <>
@@ -1067,89 +1113,87 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 ) : (
                   <>
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Run Live Scan</span>
+                    <span>Run Scan</span>
                   </>
                 )}
               </button>
             </div>
-          </div>
+          </motion.div>
 
-          {/* KPI Strip (4 Cards) */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
-              <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
-                <span>Average Grid Rank</span>
-                <TrendingUp className="w-4 h-4 text-indigo-500" />
+          {/* Staggered KPI Strip */}
+          <motion.div variants={staggerContainer} className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <motion.div variants={staggerItem} className="card p-4">
+              <div className="flex items-center justify-between text-slate-500 text-[11px] font-medium">
+                <span>Average Rank</span>
+                <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
               </div>
-              <p className="text-2xl font-extrabold text-slate-900 mt-1.5">
+              <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
                 {activeScan?.avg_rank !== null && activeScan?.avg_rank !== undefined ? `#${activeScan.avg_rank}` : '—'}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1">Lower is stronger visibility</p>
-            </div>
+              <p className="text-[11px] text-slate-400 mt-1">Across {selectedCampaign.grid_size * selectedCampaign.grid_size} pins</p>
+            </motion.div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
-              <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
-                <span>Local 3-Pack Coverage</span>
-                <Award className="w-4 h-4 text-emerald-500" />
+            <motion.div variants={staggerItem} className="card p-4">
+              <div className="flex items-center justify-between text-slate-500 text-[11px] font-medium">
+                <span>Local 3-Pack %</span>
+                <Award className="w-3.5 h-3.5 text-emerald-600" />
               </div>
-              <p className="text-2xl font-extrabold text-emerald-600 mt-1.5">
+              <p className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">
                 {activeScan?.top3_pct !== null && activeScan?.top3_pct !== undefined ? `${activeScan.top3_pct}%` : '—'}
               </p>
-              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+              <div className="w-full h-1 bg-slate-100 rounded-full mt-2.5 overflow-hidden">
                 <div
-                  className="h-full bg-emerald-500 rounded-full transition-all"
+                  className="h-full bg-emerald-600 rounded-full transition-all"
                   style={{ width: `${Math.min(100, activeScan?.top3_pct || 0)}%` }}
                 />
               </div>
-            </div>
+            </motion.div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
-              <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
-                <span>Share of Local Voice (SoLV)</span>
-                <Target className="w-4 h-4 text-purple-500" />
+            <motion.div variants={staggerItem} className="card p-4">
+              <div className="flex items-center justify-between text-slate-500 text-[11px] font-medium">
+                <span>Share of Local Voice</span>
+                <Target className="w-3.5 h-3.5 text-indigo-600" />
               </div>
-              <p className="text-2xl font-extrabold text-indigo-600 mt-1.5">
+              <p className="text-2xl font-bold text-indigo-600 mt-1 tabular-nums">
                 {activeScan?.solv_score !== null && activeScan?.solv_score !== undefined ? `${activeScan.solv_score}%` : '—'}
               </p>
-              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+              <div className="w-full h-1 bg-slate-100 rounded-full mt-2.5 overflow-hidden">
                 <div
                   className="h-full bg-indigo-600 rounded-full transition-all"
                   style={{ width: `${Math.min(100, activeScan?.solv_score || 0)}%` }}
                 />
               </div>
-            </div>
+            </motion.div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
-              <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
-                <span>Grid Coverage</span>
-                <Grid className="w-4 h-4 text-slate-500" />
+            <motion.div variants={staggerItem} className="card p-4">
+              <div className="flex items-center justify-between text-slate-500 text-[11px] font-medium">
+                <span>Grid Geometry</span>
+                <Grid className="w-3.5 h-3.5 text-slate-400" />
               </div>
-              <p className="text-2xl font-extrabold text-slate-900 mt-1.5">
-                {selectedCampaign.grid_size}×{selectedCampaign.grid_size} ({selectedCampaign.grid_size * selectedCampaign.grid_size})
+              <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {selectedCampaign.grid_size}×{selectedCampaign.grid_size}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1">
-                {selectedCampaign.radius_km} km radius · {selectedCampaign.center_lat.toFixed(3)}, {selectedCampaign.center_lng.toFixed(3)}
+              <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                {selectedCampaign.radius_km} km · {selectedCampaign.center_lat.toFixed(4)}, {selectedCampaign.center_lng.toFixed(4)}
               </p>
-            </div>
-          </div>
+            </motion.div>
+          </motion.div>
 
-          {/* Main Full-Width Split Workspace: Street Map Geo-Grid (7/12) + Intelligence Panel (5/12) */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
-            {/* LEFT: Interactive Street Map & Geo-Grid */}
-            <div className="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col justify-between space-y-4">
+          {/* Main Split Workspace: Map (7/12) + Competitor Panel (5/12) */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+            {/* LEFT: Street Map & Geo-Grid */}
+            <motion.div variants={staggerItem} className="xl:col-span-7 card p-4 sm:p-5 flex flex-col justify-between space-y-3.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Geo-Grid Map View</h3>
-                  <p className="text-[11px] text-slate-500">
-                    Tap any pin on the map to inspect local rankings and competitors at that GPS point.
-                  </p>
+                  <h3 className="text-sm font-bold text-slate-900">Geo-Grid Map</h3>
+                  <p className="text-[11px] text-slate-500">Select a pin to inspect local rankings and competitors.</p>
                 </div>
 
-                <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
                   <button
                     type="button"
                     onClick={() => setMapMode('street')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                       mapMode === 'street' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
@@ -1159,7 +1203,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   <button
                     type="button"
                     onClick={() => setMapMode('matrix')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                       mapMode === 'matrix' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
@@ -1170,25 +1214,25 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
               </div>
 
               {loadingScan ? (
-                <div className="h-[460px] flex items-center justify-center text-slate-400 text-xs gap-2 bg-slate-50 rounded-2xl border border-slate-200">
-                  <RefreshCw className="w-5 h-5 animate-spin text-indigo-500" />
-                  <span>Loading geo-grid scan...</span>
+                <div className="h-[450px] flex items-center justify-center text-slate-400 text-xs gap-2 bg-slate-50 rounded-xl border border-slate-200">
+                  <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                  <span>Loading scan...</span>
                 </div>
               ) : activeScan && (activeScan.status === 'pending' || activeScan.status === 'running') ? (
-                <div className="h-[460px] bg-indigo-50/60 border border-indigo-200 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
-                  <RefreshCw className="w-9 h-9 text-indigo-600 animate-spin" />
+                <div className="h-[450px] bg-indigo-50/50 border border-indigo-200 rounded-xl flex flex-col items-center justify-center p-6 text-center space-y-2.5">
+                  <RefreshCw className="w-7 h-7 text-indigo-600 animate-spin" />
                   <div>
                     <p className="text-sm font-bold text-indigo-950">
-                      {activeScan.status === 'pending' ? 'Queued for Local PC Playwright Worker' : 'Scanning Google Maps Grid...'}
+                      {activeScan.status === 'pending' ? 'Queued for Local PC Worker' : 'Scanning Google Maps Grid...'}
                     </p>
                     <p className="text-xs text-indigo-700 mt-1 max-w-sm">
-                      Scanning {activeScan.total_points} GPS coordinates for "{selectedCampaign.keyword}" and syncing results.
+                      Checking {activeScan.total_points} GPS coordinates for "{selectedCampaign.keyword}".
                     </p>
                   </div>
                 </div>
               ) : activeScan && activeScan.status === 'failed' && (!activeScan.grid_points || activeScan.grid_points.length === 0) ? (
-                <div className="h-[460px] bg-rose-50/60 border border-rose-200 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
-                  <AlertCircle className="w-9 h-9 text-rose-600" />
+                <div className="h-[450px] bg-rose-50/60 border border-rose-200 rounded-xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <AlertCircle className="w-7 h-7 text-rose-600" />
                   <div>
                     <p className="text-sm font-bold text-rose-900">Last Scan Failed</p>
                     <p className="text-xs text-rose-700 mt-1 max-w-md line-clamp-3">
@@ -1199,33 +1243,33 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     type="button"
                     onClick={() => handleRunScan(selectedCampaign.uuid)}
                     disabled={!!scanningUuid}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="h-8 px-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Retry Live Scan</span>
+                    <span>Retry Scan</span>
                   </button>
                 </div>
               ) : !activeScan || !activeScan.grid_points || activeScan.grid_points.length === 0 ? (
-                <div className="h-[460px] bg-slate-50 border border-dashed border-slate-300 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
-                  <MapPin className="w-9 h-9 text-indigo-500" />
+                <div className="h-[450px] bg-slate-50 border border-dashed border-slate-300 rounded-xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <MapPin className="w-7 h-7 text-slate-400" />
                   <div>
-                    <p className="text-sm font-bold text-slate-800">Ready to Scan Google Maps</p>
+                    <p className="text-sm font-bold text-slate-800">Ready to Scan</p>
                     <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                      Click "Run Live Scan" to check "{selectedCampaign.business_name}" for "{selectedCampaign.keyword}" across {selectedCampaign.grid_size * selectedCampaign.grid_size} GPS coordinates.
+                      Run a live scan to measure "{selectedCampaign.business_name}" across {selectedCampaign.grid_size * selectedCampaign.grid_size} GPS points.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleRunScan(selectedCampaign.uuid)}
                     disabled={!!scanningUuid}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>{scanningUuid === selectedCampaign.uuid ? 'Scanning via Playwright...' : 'Run Live Scan'}</span>
+                    <span>{scanningUuid === selectedCampaign.uuid ? 'Scanning...' : 'Run Live Scan'}</span>
                   </button>
                 </div>
               ) : mapMode === 'street' && streetMapData ? (
-                <div className="relative h-[460px] w-full rounded-2xl border border-slate-200 overflow-hidden bg-slate-100 select-none">
+                <div className="relative h-[450px] w-full rounded-xl border border-slate-200 overflow-hidden bg-slate-100 select-none">
                   <div className="absolute inset-0 pointer-events-none">
                     {streetMapData.tiles.map(t => (
                       <img
@@ -1246,11 +1290,11 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
                   <div className="absolute inset-0 bg-slate-900/5 pointer-events-none" />
 
-                  <div className="absolute top-3 right-3 z-30 flex flex-col bg-white/95 backdrop-blur-xs rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                  <div className="absolute top-3 right-3 z-30 flex flex-col bg-white/95 backdrop-blur-xs rounded-lg border border-slate-200 shadow-sm overflow-hidden">
                     <button
                       type="button"
                       onClick={() => setMapZoomOffset(z => Math.min(3, z + 1))}
-                      className="p-2 hover:bg-slate-100 text-slate-700 border-b border-slate-100 cursor-pointer"
+                      className="p-1.5 hover:bg-slate-100 text-slate-700 border-b border-slate-100 cursor-pointer"
                       title="Zoom In"
                     >
                       <ZoomIn className="w-4 h-4" />
@@ -1258,7 +1302,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     <button
                       type="button"
                       onClick={() => setMapZoomOffset(z => Math.max(-3, z - 1))}
-                      className="p-2 hover:bg-slate-100 text-slate-700 border-b border-slate-100 cursor-pointer"
+                      className="p-1.5 hover:bg-slate-100 text-slate-700 border-b border-slate-100 cursor-pointer"
                       title="Zoom Out"
                     >
                       <ZoomOut className="w-4 h-4" />
@@ -1266,21 +1310,21 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     <button
                       type="button"
                       onClick={() => setMapZoomOffset(0)}
-                      className="p-2 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                      className="p-1.5 hover:bg-slate-100 text-slate-700 cursor-pointer"
                       title="Reset Zoom"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <div className="absolute top-3 left-3 z-30 bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2 text-[11px]">
-                    <Navigation className="w-3.5 h-3.5 text-indigo-600" />
-                    <span className="font-bold text-slate-800">{selectedCampaign.grid_size}×{selectedCampaign.grid_size} Grid</span>
-                    <span className="text-slate-300">|</span>
-                    <span className="text-slate-600">{selectedCampaign.radius_km} km</span>
+                  <div className="absolute top-3 left-3 z-30 bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-lg border border-slate-200 shadow-sm flex items-center gap-2 text-[11px]">
+                    <Navigation className="w-3 h-3 text-indigo-600" />
+                    <span className="font-semibold text-slate-800">{selectedCampaign.grid_size}×{selectedCampaign.grid_size}</span>
+                    <span className="text-slate-300">·</span>
+                    <span className="text-slate-600 tabular-nums">{selectedCampaign.radius_km} km</span>
                   </div>
 
-                  {activeScan.grid_points.map(pt => {
+                  {activeScan.grid_points.map((pt, idx) => {
                     const px = lngToPixelX(pt.lng, streetMapData.zoom);
                     const py = latToPixelY(pt.lat, streetMapData.zoom);
                     const offsetX = px - streetMapData.centerX;
@@ -1290,8 +1334,11 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     const pinSize = activeScan.grid_size >= 7 ? 'w-8 h-8 text-[11px]' : 'w-10 h-10 text-xs';
 
                     return (
-                      <button
+                      <motion.button
                         key={pt.id}
+                        initial={{ opacity: 0, scale: 0.7 }}
+                        animate={{ opacity: 1, scale: isSelectedPt ? 1.2 : 1 }}
+                        transition={{ delay: idx * 0.015, duration: 0.18 }}
                         type="button"
                         onClick={() => {
                           setSelectedPoint(pt);
@@ -1302,38 +1349,38 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                           top: `calc(50% + ${offsetY}px)`,
                           transform: 'translate(-50%, -50%)',
                         }}
-                        className={`absolute rounded-full border-2 font-extrabold flex items-center justify-center shadow-lg transition-transform cursor-pointer ${pinSize} ${getRankBadgeStyle(
+                        className={`absolute rounded-full border-2 font-bold tabular-nums flex items-center justify-center shadow-md cursor-pointer ${pinSize} ${getRankBadgeStyle(
                           pt.rank
-                        )} ${isSelectedPt ? 'ring-4 ring-indigo-600/50 scale-125 z-30' : 'z-20 hover:scale-110'}`}
+                        )} ${isSelectedPt ? 'ring-4 ring-indigo-600/40 z-30' : 'z-20 hover:scale-110'}`}
                         title={`Pin (${pt.row_idx + 1}, ${pt.col_idx + 1}) | ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)} | Rank: ${pt.rank ?? '21+'}`}
                       >
                         <span>{pt.rank ?? '21+'}</span>
                         {isCenterPt && (
-                          <span className="absolute -bottom-2.5 px-1.5 rounded-full bg-slate-900 text-white text-[8px] font-bold uppercase tracking-wider shadow-xs">
+                          <span className="absolute -bottom-2.5 px-1.5 rounded bg-slate-900 text-white text-[8px] font-bold uppercase tracking-wider">
                             Center
                           </span>
                         )}
-                      </button>
+                      </motion.button>
                     );
                   })}
 
-                  <div className="absolute bottom-2 right-2 z-20 bg-white/80 backdrop-blur-xs px-2 py-0.5 rounded text-[9px] text-slate-500">
+                  <div className="absolute bottom-2 right-2 z-20 bg-white/85 px-2 py-0.5 rounded text-[9px] text-slate-500">
                     © Esri · World Street Map
                   </div>
                 </div>
               ) : (
                 <div
-                  className="h-[460px] bg-slate-100/90 rounded-2xl p-6 border border-slate-200 relative overflow-hidden flex items-center justify-center"
+                  className="h-[450px] bg-slate-50 rounded-xl p-6 border border-slate-200 relative overflow-hidden flex items-center justify-center"
                   style={{
                     backgroundImage:
                       'linear-gradient(to right, rgba(148,163,184,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.14) 1px, transparent 1px)',
                     backgroundSize: '28px 28px',
                   }}
                 >
-                  <span className="absolute top-2.5 left-1/2 -translate-x-1/2 text-[10px] font-bold text-slate-400 tracking-widest">NORTH</span>
-                  <span className="absolute bottom-2.5 left-1/2 -translate-x-1/2 text-[10px] font-bold text-slate-400 tracking-widest">SOUTH</span>
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 tracking-widest">W</span>
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 tracking-widest">E</span>
+                  <span className="absolute top-2.5 left-1/2 -translate-x-1/2 text-[10px] font-semibold text-slate-400 tracking-widest">N</span>
+                  <span className="absolute bottom-2.5 left-1/2 -translate-x-1/2 text-[10px] font-semibold text-slate-400 tracking-widest">S</span>
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400 tracking-widest">W</span>
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400 tracking-widest">E</span>
 
                   <div
                     className="grid gap-3 sm:gap-4 place-items-center mx-auto max-w-sm"
@@ -1341,30 +1388,33 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                       gridTemplateColumns: `repeat(${activeScan.grid_size}, minmax(0, 1fr))`,
                     }}
                   >
-                    {activeScan.grid_points.map(pt => {
+                    {activeScan.grid_points.map((pt, idx) => {
                       const isSelectedPt = selectedPoint?.id === pt.id;
                       const isCenterPt = pt.row_idx === centerCoordIndex && pt.col_idx === centerCoordIndex;
                       return (
-                        <button
+                        <motion.button
                           key={pt.id}
+                          initial={{ opacity: 0, scale: 0.75 }}
+                          animate={{ opacity: 1, scale: isSelectedPt ? 1.1 : 1 }}
+                          transition={{ delay: idx * 0.015, duration: 0.18 }}
                           type="button"
                           onClick={() => {
                             setSelectedPoint(pt);
                             setInspectorTab('pin');
                           }}
-                          className={`relative rounded-full border-2 font-extrabold flex items-center justify-center shadow-md transition-all cursor-pointer ${getMatrixPinSize(
+                          className={`relative rounded-full border-2 font-bold tabular-nums flex items-center justify-center shadow-sm cursor-pointer ${getMatrixPinSize(
                             activeScan.grid_size
                           )} ${getRankBadgeStyle(pt.rank)} ${
-                            isSelectedPt ? 'ring-4 ring-indigo-500/45 scale-110 z-20' : 'hover:scale-105'
+                            isSelectedPt ? 'ring-4 ring-indigo-500/40 z-20' : 'hover:scale-105'
                           }`}
                         >
                           <span>{pt.rank ?? '21+'}</span>
                           {isCenterPt && (
-                            <span className="absolute -bottom-2 px-1.5 rounded-full bg-slate-900 text-white text-[8px] font-bold uppercase">
+                            <span className="absolute -bottom-2 px-1.5 rounded bg-slate-900 text-white text-[8px] font-bold uppercase">
                               Center
                             </span>
                           )}
-                        </button>
+                        </motion.button>
                       );
                     })}
                   </div>
@@ -1373,42 +1423,42 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
               <div className="flex flex-wrap items-center justify-center gap-4 text-[11px] text-slate-600 pt-1">
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block" /> #1–3 (Top Pack)
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block" /> #1–3 (Top Pack)
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-full bg-amber-400 inline-block" /> #4–10
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block" /> #4–10
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-full bg-orange-500 inline-block" /> #11–20
+                  <span className="w-2.5 h-2.5 rounded-full bg-orange-500 inline-block" /> #11–20
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-full bg-rose-600 inline-block" /> 21+ (Unranked)
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-600 inline-block" /> 21+ (Unranked)
                 </span>
               </div>
-            </div>
+            </motion.div>
 
             {/* RIGHT: Pin & Market Intelligence Panel */}
-            <div className="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col space-y-4">
+            <motion.div variants={staggerItem} className="xl:col-span-5 card p-4 sm:p-5 flex flex-col space-y-3.5">
               <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
                   <button
                     type="button"
                     onClick={() => setInspectorTab('pin')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    className={`px-3 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                       inspectorTab === 'pin' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    <MapPin className="w-3.5 h-3.5 text-rose-500" />
+                    <MapPin className="w-3.5 h-3.5 text-slate-500" />
                     <span>Pin Breakdown</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setInspectorTab('leaders')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    className={`px-3 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                       inspectorTab === 'leaders' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    <Users className="w-3.5 h-3.5 text-indigo-600" />
+                    <Users className="w-3.5 h-3.5 text-slate-500" />
                     <span>Market Leaders</span>
                   </button>
                 </div>
@@ -1429,17 +1479,17 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
               {inspectorTab === 'pin' ? (
                 !selectedPoint ? (
                   <div className="flex-1 flex flex-col items-center justify-center py-12 text-center space-y-2">
-                    <Compass className="w-9 h-9 text-slate-300" />
+                    <Compass className="w-8 h-8 text-slate-300" />
                     <p className="text-xs text-slate-500 max-w-xs">
-                      Click any pin on the geo-grid map to inspect rankings and competitors at that exact GPS coordinate.
+                      Select any pin on the map to inspect rankings and competitors at that GPS coordinate.
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-3 flex-1 flex flex-col">
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-[10px] font-bold uppercase text-slate-400">
-                          Grid Pin ({selectedPoint.row_idx + 1}, {selectedPoint.col_idx + 1})
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Pin ({selectedPoint.row_idx + 1}, {selectedPoint.col_idx + 1})
                           {selectedPoint.row_idx === centerCoordIndex && selectedPoint.col_idx === centerCoordIndex ? ' · Center' : ''}
                         </p>
                         <div className="flex items-center gap-1.5 mt-0.5">
@@ -1456,17 +1506,17 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                           </button>
                         </div>
                       </div>
-                      <span className={`px-3 py-1 rounded-full text-xs font-extrabold border shrink-0 ${getRankBadgeStyle(selectedPoint.rank)}`}>
+                      <span className={`px-2.5 py-1 rounded-full text-xs font-bold border tabular-nums shrink-0 ${getRankBadgeStyle(selectedPoint.rank)}`}>
                         Rank {selectedPoint.rank ? `#${selectedPoint.rank}` : '21+'}
                       </span>
                     </div>
 
                     {selectedPoint.matched_title && (
-                      <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                      <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                         <span className="font-semibold truncate">{selectedPoint.matched_title}</span>
                         {selectedPoint.matched_rating && (
-                          <span className="ml-auto text-[11px] font-bold flex items-center gap-0.5 shrink-0">
+                          <span className="ml-auto text-[11px] font-semibold flex items-center gap-0.5 tabular-nums shrink-0">
                             <Star className="w-3 h-3 text-amber-500 fill-current" />
                             {selectedPoint.matched_rating}
                             {selectedPoint.matched_reviews ? ` (${selectedPoint.matched_reviews.toLocaleString()})` : ''}
@@ -1476,25 +1526,25 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     )}
 
                     <div className="flex-1 flex flex-col min-h-0">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-                        Top Competitors at this Pin
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                        Competitors at this Pin
                       </p>
                       {!selectedPoint.competitors || selectedPoint.competitors.length === 0 ? (
                         <p className="text-xs text-slate-400 italic py-6 text-center">No competitor data captured for this pin.</p>
                       ) : (
-                        <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                        <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
                           {selectedPoint.competitors.map((comp, idx) => {
                             const own = isOwnBusiness(comp.title);
                             return (
                               <div
                                 key={`${comp.rank}-${idx}`}
-                                className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                                className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 text-xs ${
                                   own ? 'border-indigo-300 bg-indigo-50/70' : 'border-slate-200 bg-white'
                                 }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0">
                                   <span
-                                    className={`w-6 h-6 rounded-full font-bold text-[11px] flex items-center justify-center shrink-0 ${
+                                    className={`w-6 h-6 rounded-full font-bold text-[11px] tabular-nums flex items-center justify-center shrink-0 ${
                                       comp.rank <= 3
                                         ? 'bg-emerald-100 text-emerald-800'
                                         : 'bg-slate-100 text-slate-700'
@@ -1502,7 +1552,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                                   >
                                     #{comp.rank}
                                   </span>
-                                  <span className={`truncate ${own ? 'font-bold text-indigo-950' : 'font-semibold text-slate-800'}`}>
+                                  <span className={`truncate ${own ? 'font-bold text-indigo-950' : 'font-medium text-slate-800'}`}>
                                     {comp.title}
                                   </span>
                                   {own && (
@@ -1512,7 +1562,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                                   )}
                                 </div>
                                 {comp.rating && (
-                                  <span className="text-[11px] text-slate-600 flex items-center gap-1 shrink-0">
+                                  <span className="text-[11px] text-slate-600 flex items-center gap-1 tabular-nums shrink-0">
                                     <Star className="w-3 h-3 text-amber-500 fill-current" />
                                     {comp.rating}
                                     {comp.reviews ? ` (${comp.reviews.toLocaleString()})` : ''}
@@ -1527,29 +1577,29 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   </div>
                 )
               ) : (
-                <div className="space-y-3 flex-1 flex flex-col">
+                <div className="space-y-2.5 flex-1 flex flex-col">
                   <p className="text-[11px] text-slate-500">
-                    Businesses dominating "{selectedCampaign.keyword}" across all {activeScan?.total_points || 0} grid coordinates.
+                    Top businesses across all {activeScan?.total_points || 0} grid coordinates for "{selectedCampaign.keyword}".
                   </p>
                   {marketLeaders.length === 0 ? (
                     <div className="py-12 text-center text-xs text-slate-400">
                       Run a scan to see overall market leaders across this geo-grid.
                     </div>
                   ) : (
-                    <div className="space-y-2 max-h-[410px] overflow-y-auto pr-1">
+                    <div className="space-y-1.5 max-h-[405px] overflow-y-auto pr-1">
                       {marketLeaders.map((leader, idx) => {
                         const totalPts = activeScan?.total_points || 1;
                         const top3Share = Math.round((leader.top3Count / totalPts) * 100);
                         return (
                           <div
                             key={leader.key}
-                            className={`p-3 rounded-xl border space-y-1.5 ${
+                            className={`p-2.5 rounded-lg border space-y-1 ${
                               leader.isOwn ? 'border-indigo-300 bg-indigo-50/70' : 'border-slate-200 bg-white'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2 text-xs">
                               <div className="flex items-center gap-2 min-w-0">
-                                <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
+                                <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px] tabular-nums flex items-center justify-center shrink-0">
                                   {idx + 1}
                                 </span>
                                 <span className={`truncate ${leader.isOwn ? 'font-bold text-indigo-950' : 'font-semibold text-slate-800'}`}>
@@ -1561,14 +1611,14 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                                   </span>
                                 )}
                               </div>
-                              <span className="text-[11px] font-bold text-slate-700 shrink-0">
+                              <span className="text-[11px] font-bold text-slate-700 tabular-nums shrink-0">
                                 Avg #{leader.avgRank}
                               </span>
                             </div>
 
-                            <div className="flex items-center justify-between text-[10px] text-slate-500">
+                            <div className="flex items-center justify-between text-[10px] text-slate-500 tabular-nums">
                               <span>
-                                Top 3 in <strong className="text-emerald-600">{leader.top3Count}/{totalPts}</strong> pins ({top3Share}%) · Best #{leader.bestRank}
+                                Top 3 in <strong className="text-emerald-700">{leader.top3Count}/{totalPts}</strong> pins ({top3Share}%) · Best #{leader.bestRank}
                               </span>
                               {leader.rating && (
                                 <span className="flex items-center gap-0.5">
@@ -1585,232 +1635,244 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   )}
                 </div>
               )}
-            </div>
+            </motion.div>
           </div>
-        </>
+        </motion.div>
       )}
 
-      {/* Add Keywords to Profile Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-indigo-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Add Keywords {form.business_name ? `for ${form.business_name}` : ''}
-                </h3>
+      {/* Add Keywords Modal */}
+      <AnimatePresence>
+        {showCreateModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.97 }}
+              className="card max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-xl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-indigo-600" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Add Keywords {form.business_name ? `— ${form.business_name}` : ''}
+                  </h3>
+                </div>
+                <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
 
-            {modalError && (
-              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{modalError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleCreateCampaigns} className="space-y-3.5 text-xs">
-              {profiles.length > 0 && (
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Business Profile *</label>
-                  <select
-                    value={
-                      profiles.find(
-                        p =>
-                          (p.location_name && p.location_name === form.location_name) ||
-                          p.business_name === form.business_name
-                      )?.profileKey || '__custom__'
-                    }
-                    onChange={e => {
-                      const prof = profiles.find(p => p.profileKey === e.target.value);
-                      if (prof) {
-                        const existing = prof.campaigns[0];
-                        const presetCoords = getPresetCoordsForBusiness(prof.business_name);
-                        setForm(prev => ({
-                          ...prev,
-                          location_name: prof.location_name || '',
-                          business_name: prof.business_name,
-                          place_id: prof.place_id || '',
-                          center_lat: existing
-                            ? String(existing.center_lat)
-                            : presetCoords
-                            ? String(presetCoords.lat)
-                            : prev.center_lat,
-                          center_lng: existing
-                            ? String(existing.center_lng)
-                            : presetCoords
-                            ? String(presetCoords.lng)
-                            : prev.center_lng,
-                        }));
-                        if (!existing && !presetCoords) {
-                          geocodeProfileCoordinates(prof.business_name, prof.address);
-                        }
-                      } else {
-                        setForm(prev => ({ ...prev, location_name: '', business_name: '', place_id: '' }));
-                      }
-                    }}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-medium"
-                  >
-                    {profiles.map(p => (
-                      <option key={p.profileKey} value={p.profileKey}>
-                        {p.business_name} ({p.campaigns.length} keywords)
-                      </option>
-                    ))}
-                    <option value="__custom__">-- Custom Business Name --</option>
-                  </select>
+              {modalError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{modalError}</span>
                 </div>
               )}
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Business Name (as on Google Maps) *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. PCP Sikar (Prime Branch)"
-                  value={form.business_name}
-                  onChange={e => setForm({ ...form, business_name: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">
-                  Target Keywords * <span className="font-normal text-slate-400">(Add 1 per line or comma-separated)</span>
-                </label>
-                <textarea
-                  rows={3}
-                  required
-                  placeholder={'best neet coaching in sikar\nbest jee coaching in sikar\ntop coaching institute in sikar'}
-                  value={form.keywordsText}
-                  onChange={e => setForm({ ...form, keywordsText: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Quick Paste Google Maps URL or "lat, lng" (Optional)</label>
-                <input
-                  type="text"
-                  placeholder="https://www.google.com/maps/@27.6094,75.1398,15z"
-                  value={mapsUrlInput}
-                  onChange={e => handleParseMapsUrl(e.target.value)}
-                  className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
-                  <label className="font-bold text-slate-700 flex items-center gap-1.5">
-                    <span>Center GPS Coordinates *</span>
-                    {geocodingGps && (
-                      <span className="text-[10px] font-semibold text-indigo-600 flex items-center gap-1">
-                        <RefreshCw className="w-3 h-3 animate-spin" />
-                        Detecting...
-                      </span>
-                    )}
-                  </label>
-                  <div className="flex items-center gap-1 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const prof = profiles.find(
+              <form onSubmit={handleCreateCampaigns} className="space-y-3.5 text-xs">
+                {profiles.length > 0 && (
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Business Profile *</label>
+                    <select
+                      value={
+                        profiles.find(
                           p =>
                             (p.location_name && p.location_name === form.location_name) ||
                             p.business_name === form.business_name
-                        );
-                        geocodeProfileCoordinates(form.business_name, prof?.address);
+                        )?.profileKey || '__custom__'
+                      }
+                      onChange={e => {
+                        const prof = profiles.find(p => p.profileKey === e.target.value);
+                        if (prof) {
+                          const existing = prof.campaigns[0];
+                          const presetCoords = getPresetCoordsForBusiness(prof.business_name);
+                          setForm(prev => ({
+                            ...prev,
+                            location_name: prof.location_name || '',
+                            business_name: prof.business_name,
+                            place_id: prof.place_id || '',
+                            center_lat: existing
+                              ? String(existing.center_lat)
+                              : presetCoords
+                              ? String(presetCoords.lat)
+                              : prev.center_lat,
+                            center_lng: existing
+                              ? String(existing.center_lng)
+                              : presetCoords
+                              ? String(presetCoords.lng)
+                              : prev.center_lng,
+                          }));
+                          if (!existing && !presetCoords) {
+                            geocodeProfileCoordinates(prof.business_name, prof.address);
+                          }
+                        } else {
+                          setForm(prev => ({ ...prev, location_name: '', business_name: '', place_id: '' }));
+                        }
                       }}
-                      disabled={geocodingGps || !form.business_name}
-                      className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-medium"
                     >
-                      Auto-Detect GPS
-                    </button>
-                    {CITY_PRESETS.map(city => (
+                      {profiles.map(p => (
+                        <option key={p.profileKey} value={p.profileKey}>
+                          {p.business_name} ({p.campaigns.length} keywords)
+                        </option>
+                      ))}
+                      <option value="__custom__">-- Custom Business Name --</option>
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Business Name (as on Google Maps) *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. PCP Sikar (Prime Branch)"
+                    value={form.business_name}
+                    onChange={e => setForm({ ...form, business_name: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Target Keywords * <span className="font-normal text-slate-400">(1 per line or comma-separated)</span>
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    placeholder={'best neet coaching in sikar\nbest jee coaching in sikar\ntop coaching institute in sikar'}
+                    value={form.keywordsText}
+                    onChange={e => setForm({ ...form, keywordsText: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Paste Google Maps URL or "lat, lng" (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="https://www.google.com/maps/@27.6094,75.1398,15z"
+                    value={mapsUrlInput}
+                    onChange={e => handleParseMapsUrl(e.target.value)}
+                    className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-600"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
+                    <label className="font-semibold text-slate-700 flex items-center gap-1.5">
+                      <span>Center GPS Coordinates *</span>
+                      {geocodingGps && (
+                        <span className="text-[10px] font-medium text-indigo-600 flex items-center gap-1">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          Detecting...
+                        </span>
+                      )}
+                    </label>
+                    <div className="flex items-center gap-1 flex-wrap">
                       <button
-                        key={city.label}
                         type="button"
-                        onClick={() => setForm({ ...form, center_lat: String(city.lat), center_lng: String(city.lng) })}
-                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 text-[10px] font-semibold cursor-pointer"
+                        onClick={() => {
+                          const prof = profiles.find(
+                            p =>
+                              (p.location_name && p.location_name === form.location_name) ||
+                              p.business_name === form.business_name
+                          );
+                          geocodeProfileCoordinates(form.business_name, prof?.address);
+                        }}
+                        disabled={geocodingGps || !form.business_name}
+                        className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
                       >
-                        {city.label}
+                        Auto-Detect GPS
                       </button>
-                    ))}
+                      {CITY_PRESETS.map(city => (
+                        <button
+                          key={city.label}
+                          type="button"
+                          onClick={() => setForm({ ...form, center_lat: String(city.lat), center_lng: String(city.lng) })}
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 text-[10px] font-medium cursor-pointer"
+                        >
+                          {city.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <input
+                      type="number"
+                      step="any"
+                      required
+                      placeholder="Latitude"
+                      value={form.center_lat}
+                      onChange={e => setForm({ ...form, center_lat: e.target.value })}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-mono"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      required
+                      placeholder="Longitude"
+                      value={form.center_lng}
+                      onChange={e => setForm({ ...form, center_lng: e.target.value })}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-mono"
+                    />
                   </div>
                 </div>
+
                 <div className="grid grid-cols-2 gap-3">
-                  <input
-                    type="number"
-                    step="any"
-                    required
-                    placeholder="Latitude"
-                    value={form.center_lat}
-                    onChange={e => setForm({ ...form, center_lat: e.target.value })}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono"
-                  />
-                  <input
-                    type="number"
-                    step="any"
-                    required
-                    placeholder="Longitude"
-                    value={form.center_lng}
-                    onChange={e => setForm({ ...form, center_lng: e.target.value })}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono"
-                  />
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Grid Size</label>
+                    <select
+                      value={form.grid_size}
+                      onChange={e => setForm({ ...form, grid_size: Number(e.target.value) })}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-medium"
+                    >
+                      <option value={3}>3×3 (9 Pins)</option>
+                      <option value={5}>5×5 (25 Pins)</option>
+                      <option value={7}>7×7 (49 Pins)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Radius (km)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="50"
+                      required
+                      value={form.radius_km}
+                      onChange={e => setForm({ ...form, radius_km: Number(e.target.value) })}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-medium"
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Grid Size</label>
-                  <select
-                    value={form.grid_size}
-                    onChange={e => setForm({ ...form, grid_size: Number(e.target.value) })}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-semibold"
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateModal(false)}
+                    className="h-9 px-4 rounded-lg text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
                   >
-                    <option value={3}>3×3 (9 Pins — Fast)</option>
-                    <option value={5}>5×5 (25 Pins — Standard)</option>
-                    <option value={7}>7×7 (49 Pins — Deep)</option>
-                  </select>
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={creating}
+                    className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {creating ? 'Adding...' : 'Add Keywords'}
+                  </button>
                 </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Radius (km)</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0.5"
-                    max="50"
-                    required
-                    value={form.radius_km}
-                    onChange={e => setForm({ ...form, radius_km: Number(e.target.value) })}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-semibold"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
-                >
-                  {creating ? 'Adding Keywords...' : 'Add Keywords'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
   );
 };
