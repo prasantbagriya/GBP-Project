@@ -88,7 +88,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         setSelectedCampaignUuid(targetUuid);
         const chosen = list.find(c => c.uuid === targetUuid);
         if (chosen?.scans && chosen.scans.length > 0) {
-          await loadScanDetails(chosen.scans[0].uuid);
+          const preferredScan = chosen.scans.find(s => s.status === 'completed') || chosen.scans[0];
+          await loadScanDetails(preferredScan.uuid);
         } else {
           setActiveScan(null);
           setSelectedPoint(null);
@@ -134,7 +135,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     setSelectedCampaignUuid(campaign.uuid);
     setErrorMsg(null);
     if (campaign.scans && campaign.scans.length > 0) {
-      await loadScanDetails(campaign.scans[0].uuid);
+      const preferredScan = campaign.scans.find(s => s.status === 'completed') || campaign.scans[0];
+      await loadScanDetails(preferredScan.uuid);
     } else {
       setActiveScan(null);
       setSelectedPoint(null);

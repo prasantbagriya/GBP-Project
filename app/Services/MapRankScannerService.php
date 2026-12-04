@@ -166,9 +166,18 @@ class MapRankScannerService
                 'last_solv_score' => $solvScore,
             ]);
         } catch (\Throwable $e) {
+            $cleanError = $e->getMessage();
+            if (
+                str_contains($cleanError, "Executable doesn't exist")
+                || str_contains($cleanError, 'Unable to launch Chromium')
+                || str_contains($cleanError, "No module named 'playwright'")
+            ) {
+                $cleanError = 'Playwright Chromium browser is not available on this shared hosting server. Please run scans from your local dashboard (http://127.0.0.1:3000) — results sync automatically to this live database.';
+            }
+
             $scan->update([
                 'status' => 'failed',
-                'error_message' => $e->getMessage(),
+                'error_message' => $cleanError,
                 'completed_at' => now(),
             ]);
         } finally {
