@@ -791,6 +791,67 @@ class MapRankController extends Controller
                         $cachedAvg = (float) $cached['averageRating'];
                     }
                 }
+
+                // If cache is empty or incomplete compared to Google's totalReviewCount, sync full history from Google API
+                $needsFullSync = empty($reviews) || ($cachedTotal !== null && count($reviews) < ($cachedTotal - 5));
+                if ($needsFullSync && str_contains($locationName, 'accounts/') && str_contains($locationName, '/locations/')) {
+                    $accessToken = $gbpController->resolveAccessToken();
+                    if ($accessToken) {
+                        @set_time_limit(120);
+                        $allRawReviews = [];
+                        $pageToken = null;
+                        $googleTotal = null;
+                        $googleAvg = null;
+                        $page = 0;
+
+                        do {
+                            $params = ['pageSize' => 50];
+                            if ($pageToken) {
+                                $params['pageToken'] = $pageToken;
+                            }
+                            $revRes = Http::withoutVerifying()
+                                ->timeout(10)
+                                ->connectTimeout(5)
+                                ->withToken($accessToken)
+                                ->get("https://mybusiness.googleapis.com/v4/{$locationName}/reviews", $params);
+
+                            if (! $revRes->successful()) {
+                                break;
+                            }
+
+                            $pageItems = $revRes->json('reviews', []);
+                            if (! empty($pageItems)) {
+                                $allRawReviews = array_merge($allRawReviews, $pageItems);
+                            }
+                            if ($googleTotal === null && $revRes->json('totalReviewCount') !== null) {
+                                $googleTotal = (int) $revRes->json('totalReviewCount');
+                            }
+                            if ($googleAvg === null && $revRes->json('averageRating') !== null) {
+                                $googleAvg = (float) $revRes->json('averageRating');
+                            }
+
+                            $pageToken = $revRes->json('nextPageToken');
+                            $page++;
+                        } while (! empty($pageToken) && $page < 60);
+
+                        if (! empty($allRawReviews)) {
+                            $formatted = [];
+                            foreach ($allRawReviews as $rawRev) {
+                                $formatted[] = $gbpController->formatRawGoogleReview($rawRev, $locationName);
+                            }
+                            $reviews = $gbpController->mergeReviewsWithCache($formatted, $reviews, ! empty($pageToken));
+                            $cachedTotal = $googleTotal ?? ($cachedTotal ?? count($reviews));
+                            $cachedAvg = $googleAvg ?? $cachedAvg;
+
+                            $gbpController->saveServerData('gbp_reviews_'.md5($locationName), [
+                                'reviews' => $reviews,
+                                'averageRating' => $cachedAvg,
+                                'totalReviewCount' => $cachedTotal,
+                                'savedAt' => now()->toIso8601String(),
+                            ]);
+                        }
+                    }
+                }
             } catch (\Throwable $e) {
             }
         }
