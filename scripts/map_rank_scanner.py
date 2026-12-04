@@ -180,10 +180,10 @@ def main() -> int:
 
     try:
         if args.input:
-            with open(args.input, "r", encoding="utf-8") as fh:
+            with open(args.input, "r", encoding="utf-8-sig") as fh:
                 payload = json.load(fh)
         else:
-            payload = json.load(sys.stdin)
+            payload = json.loads(sys.stdin.read().lstrip("\ufeff"))
     except Exception as exc:
         print(json.dumps({"success": False, "error": f"Invalid input JSON: {exc}"}))
         return 1
