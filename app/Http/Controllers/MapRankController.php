@@ -880,6 +880,9 @@ class MapRankController extends Controller
 
         $starMap = ['FIVE' => 5, 'FOUR' => 4, 'THREE' => 3, 'TWO' => 2, 'ONE' => 1];
         $counts = [5 => 0, 4 => 0, 3 => 0, 2 => 0, 1 => 0];
+        $todayNewReviews = 0;
+        /** @var GoogleBusinessController $gbpHelper */
+        $gbpHelper = app(GoogleBusinessController::class);
 
         $topicPatterns = [
             'hostel facilities' => '/\bhostel(\s+facilit(y|ies))?\b/i',
@@ -919,6 +922,11 @@ class MapRankController extends Controller
             $stars = $starMap[$rawStar] ?? (is_numeric($rawStar) ? (int) $rawStar : 5);
             if ($stars >= 1 && $stars <= 5) {
                 $counts[$stars]++;
+            }
+
+            $ctime = (string) ($rev['createTime'] ?? '');
+            if ($ctime !== '' && $gbpHelper->isCreatedTodayBusinessDay($ctime)) {
+                $todayNewReviews++;
             }
 
             $comment = trim((string) ($rev['comment'] ?? ''));
@@ -971,6 +979,7 @@ class MapRankController extends Controller
         return [
             'total_reviews' => $cachedTotal ?? $countedTotal,
             'analyzed_reviews' => $countedTotal,
+            'today_new_reviews' => $todayNewReviews,
             'average_rating' => $cachedAvg,
             'star_distribution' => $distribution,
             'top_mentions' => $topMentions,

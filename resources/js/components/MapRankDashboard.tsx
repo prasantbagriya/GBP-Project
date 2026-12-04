@@ -195,6 +195,7 @@ interface ProfileAnalysisResponse {
   reviews_insights?: {
     total_reviews: number;
     analyzed_reviews: number;
+    today_new_reviews?: number;
     average_rating: number | null;
     star_distribution: Array<{ star: number; count: number; pct: number }>;
     top_mentions: Array<{
@@ -1422,11 +1423,15 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                     <p className="text-slate-500 font-semibold">Store Code / ID</p>
-                    <p className="text-slate-900 font-mono font-semibold mt-0.5 truncate">{selectedProfile.storeCode || '—'}</p>
+                    <p className="text-slate-900 font-mono font-semibold mt-0.5 truncate">
+                      {selectedProfile.storeCode || selectedProfile.location_name?.split('/').pop() || '—'}
+                    </p>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                     <p className="text-slate-500 font-semibold">Today New Reviews</p>
-                    <p className="text-emerald-700 font-bold mt-0.5 tabular-nums">+{selectedProfile.todayNewReviews ?? 0} today</p>
+                    <p className="text-emerald-700 font-bold mt-0.5 tabular-nums">
+                      +{(analysisData.reviews_insights?.today_new_reviews ?? selectedProfile.todayNewReviews ?? 0)} today
+                    </p>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 sm:col-span-2">
                     <p className="text-slate-500 font-semibold">GBP Resource Name</p>
