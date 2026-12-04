@@ -454,14 +454,60 @@ class MapRankController extends Controller
                     + $sums['BUSINESS_CONVERSATIONS']
                     + $sums['BUSINESS_BOOKINGS'];
 
+                // Fetch previous year same-period impressions for YoY Audience growth %
+                $prevStart = (clone $startDate)->subYear();
+                $prevEnd = (clone $endDate)->subYear();
+                $prevMetrics = [
+                    'BUSINESS_IMPRESSIONS_DESKTOP_MAPS',
+                    'BUSINESS_IMPRESSIONS_MOBILE_MAPS',
+                    'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH',
+                    'BUSINESS_IMPRESSIONS_MOBILE_SEARCH',
+                ];
+                $prevParts = array_map(fn (string $metric): string => 'dailyMetrics='.urlencode($metric), $prevMetrics);
+                $prevParts[] = 'dailyRange.startDate.year='.$prevStart->year;
+                $prevParts[] = 'dailyRange.startDate.month='.$prevStart->month;
+                $prevParts[] = 'dailyRange.startDate.day='.$prevStart->day;
+                $prevParts[] = 'dailyRange.endDate.year='.$prevEnd->year;
+                $prevParts[] = 'dailyRange.endDate.month='.$prevEnd->month;
+                $prevParts[] = 'dailyRange.endDate.day='.$prevEnd->day;
+
+                $prevImpTotal = null;
+                $yoyGrowthPct = null;
+                try {
+                    $prevRes = Http::withToken($accessToken)
+                        ->timeout(6)
+                        ->get("https://businessprofileperformance.googleapis.com/v1/locations/{$locationId}:fetchMultiDailyMetricsTimeSeries?".implode('&', $prevParts));
+                    if ($prevRes->successful()) {
+                        $prevImpTotal = 0;
+                        foreach ($prevRes->json('multiDailyMetricTimeSeries', []) as $series) {
+                            foreach ($series['dailyMetricTimeSeries'] ?? [] as $item) {
+                                foreach ($item['timeSeries']['datedValues'] ?? [] as $dv) {
+                                    $prevImpTotal += (int) ($dv['value'] ?? 0);
+                                }
+                            }
+                        }
+                        if ($prevImpTotal > 0) {
+                            $yoyGrowthPct = round((($totalImp - $prevImpTotal) / $prevImpTotal) * 100, 1);
+                        }
+                    }
+                } catch (\Throwable $e) {
+                }
+
                 $result['metrics'] = [
                     'desktop_maps_impressions' => $sums['BUSINESS_IMPRESSIONS_DESKTOP_MAPS'],
                     'mobile_maps_impressions' => $sums['BUSINESS_IMPRESSIONS_MOBILE_MAPS'],
                     'desktop_search_impressions' => $sums['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH'],
                     'mobile_search_impressions' => $sums['BUSINESS_IMPRESSIONS_MOBILE_SEARCH'],
+                    'mobile_search_pct' => $totalImp > 0 ? round(($sums['BUSINESS_IMPRESSIONS_MOBILE_SEARCH'] / $totalImp) * 100) : 0,
+                    'mobile_maps_pct' => $totalImp > 0 ? round(($sums['BUSINESS_IMPRESSIONS_MOBILE_MAPS'] / $totalImp) * 100) : 0,
+                    'desktop_search_pct' => $totalImp > 0 ? round(($sums['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH'] / $totalImp) * 100) : 0,
+                    'desktop_maps_pct' => $totalImp > 0 ? round(($sums['BUSINESS_IMPRESSIONS_DESKTOP_MAPS'] / $totalImp) * 100) : 0,
                     'maps_impressions' => $mapsImp,
                     'search_impressions' => $searchImp,
                     'total_impressions' => $totalImp,
+                    'prev_total_impressions' => $prevImpTotal,
+                    'yoy_growth_pct' => $yoyGrowthPct,
+                    'prev_period_label' => $prevStart->format('M Y').' – '.$prevEnd->format('M Y'),
                     'maps_pct' => $totalImp > 0 ? round(($mapsImp / $totalImp) * 100, 1) : 0,
                     'search_pct' => $totalImp > 0 ? round(($searchImp / $totalImp) * 100, 1) : 0,
                     'desktop_pct' => $totalImp > 0 ? round(($desktopImp / $totalImp) * 100, 1) : 0,

@@ -168,9 +168,16 @@ interface ProfileAnalysisResponse {
       mobile_maps_impressions: number;
       desktop_search_impressions: number;
       mobile_search_impressions: number;
+      mobile_search_pct?: number;
+      mobile_maps_pct?: number;
+      desktop_search_pct?: number;
+      desktop_maps_pct?: number;
       maps_impressions: number;
       search_impressions: number;
       total_impressions: number;
+      prev_total_impressions?: number | null;
+      yoy_growth_pct?: number | null;
+      prev_period_label?: string | null;
       maps_pct?: number;
       search_pct?: number;
       desktop_pct?: number;
@@ -1364,29 +1371,93 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     </div>
                   </div>
 
-                  {/* Platform & Device Breakdown */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-1">
-                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                      <div className="flex justify-between font-semibold text-slate-800 tabular-nums">
-                        <span>Google Search ({analysisData.gbp_performance.metrics.search_impressions.toLocaleString()})</span>
-                        <span>Google Maps ({analysisData.gbp_performance.metrics.maps_impressions.toLocaleString()})</span>
+                  {/* Audience & Devices and Platforms (Google Audience Tab Equivalent) */}
+                  {(() => {
+                    const m = analysisData.gbp_performance.metrics;
+                    const total = Math.max(m.total_impressions, 1);
+                    const segs = [
+                      { label: 'Google Search – mobile', count: m.mobile_search_impressions, pct: m.mobile_search_pct ?? Math.round((m.mobile_search_impressions / total) * 100), color: '#f59e0b' },
+                      { label: 'Google Maps – mobile', count: m.mobile_maps_impressions, pct: m.mobile_maps_pct ?? Math.round((m.mobile_maps_impressions / total) * 100), color: '#ef4444' },
+                      { label: 'Google Search – desktop', count: m.desktop_search_impressions, pct: m.desktop_search_pct ?? Math.round((m.desktop_search_impressions / total) * 100), color: '#3b82f6' },
+                      { label: 'Google Maps – desktop', count: m.desktop_maps_impressions, pct: m.desktop_maps_pct ?? Math.round((m.desktop_maps_impressions / total) * 100), color: '#10b981' },
+                    ];
+                    const r = 46;
+                    const circ = 2 * Math.PI * r;
+                    let runningOffset = 0;
+
+                    return (
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-1">
+                        {/* Left: Audience Total & YoY Growth */}
+                        <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-center space-y-2">
+                          <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Audience</p>
+                          <p className="text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
+                            {m.total_impressions.toLocaleString()}{' '}
+                            <span className="text-sm font-normal text-slate-700">people viewed your Business Profile</span>
+                          </p>
+                          {m.yoy_growth_pct !== null && m.yoy_growth_pct !== undefined && (
+                            <div className="flex items-center gap-2 pt-1 flex-wrap">
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-xs font-bold tabular-nums inline-flex items-center gap-1 ${
+                                  m.yoy_growth_pct >= 0
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {m.yoy_growth_pct >= 0 ? '↗' : '↘'} {m.yoy_growth_pct >= 0 ? `+${m.yoy_growth_pct}%` : `${m.yoy_growth_pct}%`}
+                              </span>
+                              <span className="text-xs text-slate-600">
+                                vs. {m.prev_period_label || 'previous year'}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Right: Devices and Platforms Donut */}
+                        <div className="lg:col-span-7 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                          <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Devices and platforms</p>
+                          <div className="flex flex-col sm:flex-row items-center gap-5">
+                            <div className="relative w-28 h-28 shrink-0">
+                              <svg className="w-28 h-28 -rotate-90" viewBox="0 0 120 120">
+                                <circle cx="60" cy="60" r={r} fill="transparent" stroke="#e2e8f0" strokeWidth="16" />
+                                {segs.map(seg => {
+                                  const dash = (seg.count / total) * circ;
+                                  const off = runningOffset;
+                                  runningOffset += dash;
+                                  return (
+                                    <circle
+                                      key={seg.label}
+                                      cx="60"
+                                      cy="60"
+                                      r={r}
+                                      fill="transparent"
+                                      stroke={seg.color}
+                                      strokeWidth="16"
+                                      strokeDasharray={`${dash} ${circ - dash}`}
+                                      strokeDashoffset={-off}
+                                    />
+                                  );
+                                })}
+                              </svg>
+                            </div>
+
+                            <div className="flex-1 w-full space-y-2 text-xs">
+                              {segs.map(seg => (
+                                <div key={seg.label} className="flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: seg.color }} />
+                                    <span className="text-slate-700 font-medium truncate">{seg.label}</span>
+                                  </div>
+                                  <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                                    {seg.count.toLocaleString()} · {seg.pct}%
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
                       </div>
-                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden flex">
-                        <div className="h-full bg-indigo-600" style={{ width: `${analysisData.gbp_performance.metrics.search_pct ?? 50}%` }} />
-                        <div className="h-full bg-emerald-600" style={{ width: `${analysisData.gbp_performance.metrics.maps_pct ?? 50}%` }} />
-                      </div>
-                    </div>
-                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                      <div className="flex justify-between font-semibold text-slate-800 tabular-nums">
-                        <span>Mobile Views ({analysisData.gbp_performance.metrics.mobile_pct ?? 0}%)</span>
-                        <span>Desktop Views ({analysisData.gbp_performance.metrics.desktop_pct ?? 0}%)</span>
-                      </div>
-                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden flex">
-                        <div className="h-full bg-indigo-600" style={{ width: `${analysisData.gbp_performance.metrics.mobile_pct ?? 50}%` }} />
-                        <div className="h-full bg-amber-500" style={{ width: `${analysisData.gbp_performance.metrics.desktop_pct ?? 50}%` }} />
-                      </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                 </>
               )}
             </motion.div>
