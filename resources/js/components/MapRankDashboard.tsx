@@ -30,6 +30,7 @@ import {
   BarChart3,
   Lightbulb,
   Download,
+  Sparkles,
 } from 'lucide-react';
 import { Location, MapRankCampaign, MapRankScan, MapRankGridPoint } from '../types';
 
@@ -282,6 +283,22 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const [customEndDate, setCustomEndDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [analysisData, setAnalysisData] = useState<ProfileAnalysisResponse | null>(null);
   const [loadingAnalysis, setLoadingAnalysis] = useState(false);
+  const [aiPlan, setAiPlan] = useState<{
+    executive_summary: string;
+    focus_areas: Array<{
+      priority: string;
+      area: string;
+      current_metric: string;
+      why_it_matters: string;
+      action_steps: string[];
+    }>;
+    quick_wins_this_week: string[];
+  } | null>(null);
+  const [aiPromptText, setAiPromptText] = useState<string | null>(null);
+  const [aiModelUsed, setAiModelUsed] = useState<string | null>(null);
+  const [aiLang, setAiLang] = useState<'hinglish' | 'english'>('hinglish');
+  const [loadingAiPlan, setLoadingAiPlan] = useState(false);
+  const [showAiPrompt, setShowAiPrompt] = useState(false);
   const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
   const [mapZoomOffset, setMapZoomOffset] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<'pin' | 'leaders'>('pin');
@@ -513,9 +530,46 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   useEffect(() => {
     if (viewMode === 'analysis' && selectedProfile && perfPeriod !== 'custom') {
+      setAiPlan(null);
+      setAiPromptText(null);
       fetchProfileAnalysis(selectedProfile, perfPeriod);
     }
   }, [viewMode, selectedProfile?.profileKey, perfPeriod]);
+
+  const handleGenerateAiPlan = async () => {
+    if (!selectedProfile || loadingAiPlan) return;
+    setLoadingAiPlan(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/map-rank/profile-ai-plan', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          location_name: selectedProfile.location_name,
+          business_name: selectedProfile.business_name,
+          total_reviews: selectedProfile.totalReviews,
+          average_rating: selectedProfile.averageRating,
+          period: perfPeriod === 'custom' ? '6m' : perfPeriod,
+          language: aiLang,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && data.ai_plan) {
+        setAiPlan(data.ai_plan);
+        setAiPromptText(data.prompt || null);
+        setAiModelUsed(data.model || null);
+      } else {
+        setErrorMsg(data?.error || 'Could not generate AI action plan.');
+      }
+    } catch {
+      setErrorMsg('Failed to generate AI action plan.');
+    } finally {
+      setLoadingAiPlan(false);
+    }
+  };
 
   const handleExportAnalysisReport = () => {
     if (!analysisData || !selectedProfile) return;
@@ -1986,6 +2040,147 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 )}
               </motion.div>
             </div>
+
+            {/* AI Profile Strategist (Prompt + What To Work On) */}
+            <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">AI Profile Strategist — What to Work On</h3>
+                    <p className="text-xs text-slate-600">
+                      Builds a data-grounded AI prompt from this full report and extracts exact priority actions.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setAiLang('hinglish')}
+                      className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                        aiLang === 'hinglish' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                      }`}
+                    >
+                      Hinglish
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAiLang('english')}
+                      className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                        aiLang === 'english' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                      }`}
+                    >
+                      English
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleGenerateAiPlan}
+                    disabled={loadingAiPlan}
+                    className="h-8 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingAiPlan ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Analyzing with AI...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{aiPlan ? 'Regenerate AI Plan' : 'Generate AI Work Plan'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {!aiPlan ? (
+                <div className="p-4 rounded-lg bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <span>
+                    Click <strong>Generate AI Work Plan</strong> to analyze your Views, Calls, Search Keywords, Top Mentions sentiment, and Geo-Grid ranks with Gemini AI.
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Executive Verdict */}
+                  <div className="p-3.5 rounded-lg bg-indigo-50/70 border border-indigo-200 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-indigo-800">AI Executive Summary</span>
+                      {aiModelUsed && (
+                        <span className="text-[11px] font-semibold text-indigo-700">Model: {aiModelUsed}</span>
+                      )}
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-900 leading-relaxed font-medium">
+                      {aiPlan.executive_summary}
+                    </p>
+                  </div>
+
+                  {/* Focus Areas */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {aiPlan.focus_areas.map((fa, idx) => (
+                      <div key={idx} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs font-bold uppercase ${
+                              fa.priority === 'P1'
+                                ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                                : fa.priority === 'P2'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                            }`}
+                          >
+                            {fa.priority}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-700 tabular-nums">{fa.current_metric}</span>
+                        </div>
+                        <p className="text-sm font-bold text-slate-900">{fa.area}</p>
+                        <p className="text-xs text-slate-600">{fa.why_it_matters}</p>
+                        <ul className="space-y-1 pt-1 border-t border-slate-100 text-xs text-slate-800 list-disc pl-4">
+                          {fa.action_steps.map((st, sIdx) => (
+                            <li key={sIdx}>{st}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* 7-Day Quick Wins */}
+                  {aiPlan.quick_wins_this_week && aiPlan.quick_wins_this_week.length > 0 && (
+                    <div className="p-3.5 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-1.5">
+                      <p className="text-xs font-bold uppercase tracking-wider text-emerald-800">7-Day Quick Wins</p>
+                      <ul className="space-y-1 text-xs text-emerald-950 list-disc pl-4 font-medium">
+                        {aiPlan.quick_wins_this_week.map((qw, qIdx) => (
+                          <li key={qIdx}>{qw}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* View / Copy AI Prompt */}
+                  {aiPromptText && (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAiPrompt(v => !v)}
+                        className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                      >
+                        {showAiPrompt ? 'Hide AI Prompt' : 'View / Copy Generated AI Prompt'}
+                      </button>
+                      {showAiPrompt && (
+                        <pre className="p-3 rounded-lg bg-slate-900 text-slate-100 text-[11px] overflow-x-auto whitespace-pre-wrap leading-relaxed">
+                          {aiPromptText}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </motion.div>
 
             {/* Actionable Improvement Plan */}
             <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-3">

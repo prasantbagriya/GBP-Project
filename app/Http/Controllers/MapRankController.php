@@ -1214,4 +1214,222 @@ class MapRankController extends Controller
 
         return $recs;
     }
+
+    /**
+     * Use Gemini AI with a structured prompt built from the full Profile Report
+     * to identify exact priority work areas, weak metrics, and 7-day quick wins.
+     */
+    public function aiProfileRecommendations(Request $request): JsonResponse
+    {
+        $locationName = trim((string) $request->input('location_name', ''));
+        $businessName = trim((string) $request->input('business_name', ''));
+        $period = (string) $request->input('period', '6m');
+        $language = (string) $request->input('language', 'hinglish');
+        $knownReviews = $request->input('total_reviews') !== null ? (int) $request->input('total_reviews') : null;
+        $knownRating = $request->input('average_rating') !== null ? (float) $request->input('average_rating') : null;
+
+        if ($locationName === '' && $businessName === '') {
+            return response()->json([
+                'success' => false,
+                'error' => 'Either location_name or business_name is required.',
+            ], 422);
+        }
+
+        $campaigns = MapRankCampaign::query()
+            ->with([
+                'scans' => fn ($q) => $q->where('status', 'completed')->latest('id')->limit(1),
+                'scans.gridPoints',
+            ])
+            ->get()
+            ->filter(function (MapRankCampaign $c) use ($locationName, $businessName): bool {
+                if ($locationName !== '' && $c->location_name === $locationName) {
+                    return true;
+                }
+
+                return $businessName !== '' && mb_strtolower(trim($c->business_name)) === mb_strtolower($businessName);
+            })
+            ->values();
+
+        $gbpPerformance = $this->fetchGbpPerformanceInsights($locationName, $period);
+        $reviewsInsights = $this->buildReviewsInsights($locationName, $knownReviews, $knownRating);
+        $geoAudit = $this->buildGeoGridProfileAudit($campaigns, $businessName, $knownReviews, $knownRating, $gbpPerformance);
+
+        $topKeywordsText = collect($gbpPerformance['keywords'] ?? [])
+            ->take(12)
+            ->map(fn (array $k): string => "{$k['keyword']} ({$k['impressions']} imp)")
+            ->implode(', ');
+
+        $mentionsText = collect($reviewsInsights['top_mentions'] ?? [])
+            ->take(10)
+            ->map(fn (array $m): string => "{$m['topic']}: {$m['mentions']} mentions ({$m['positive_pct']}% pos, {$m['negative_pct']}% neg)")
+            ->implode('; ');
+
+        $zonesText = collect($geoAudit['zone_analysis'] ?? [])
+            ->map(fn (array $z): string => "{$z['direction']}: ".($z['avg_rank'] !== null ? "#{$z['avg_rank']}" : 'N/A'))
+            ->implode(', ');
+
+        $trackedKwText = collect($geoAudit['keyword_performance'] ?? [])
+            ->map(fn (array $k): string => "{$k['keyword']} (Avg #".($k['avg_rank'] ?? '—').', SoLV '.($k['solv_score'] ?? '—')."%, {$k['status']})")
+            ->implode('; ');
+
+        $m = $gbpPerformance['metrics'] ?? [];
+        $summary = $geoAudit['summary'] ?? [];
+        $leader = $geoAudit['competitor_benchmark']['top_leader'] ?? null;
+        $reviewGap = $geoAudit['competitor_benchmark']['review_gap'] ?? null;
+
+        $langNote = $language === 'english'
+            ? 'Write clear, concise, actionable English.'
+            : 'Write in clear, natural Hinglish (Hindi + English mix in Roman script) so a local business team can easily understand and act on it.';
+
+        $prompt = "You are a Senior Google Business Profile (GBP) & Local SEO Strategist.\n"
+            ."Analyze the following REAL performance, reviews, mentions, and Geo-Grid data for \"{$businessName}\" and tell the owner EXACTLY what they must work on first.\n\n"
+            ."=== PROFILE DATA ===\n"
+            .'- Total Reviews: '.($reviewsInsights['total_reviews'] ?? $summary['own_reviews'] ?? 'N/A').' | Rating: '.($reviewsInsights['average_rating'] ?? $summary['own_rating'] ?? 'N/A')."\n"
+            .'- Performance Views ('.($gbpPerformance['period_label'] ?? $period).'): '.($m['total_impressions'] ?? 0).' (Maps: '.($m['maps_impressions'] ?? 0).', Search: '.($m['search_impressions'] ?? 0).', YoY Growth: '.($m['yoy_growth_pct'] ?? 'N/A')."%)\n"
+            .'- Customer Interactions: Total '.($m['total_actions'] ?? 0).' (Calls: '.($m['call_clicks'] ?? 0).', Directions: '.($m['direction_requests'] ?? 0).', Website: '.($m['website_clicks'] ?? 0).', Action Rate: '.($m['action_rate_pct'] ?? 0)."%)\n"
+            .'- Top Search Keywords (Impressions): '.($topKeywordsText ?: 'None')."\n"
+            .'- Review Top Mentions (Sentiment): '.($mentionsText ?: 'None')."\n"
+            .'- Geo-Grid Summary: SEO Health '.($summary['health_score'] ?? 0).'/100, Avg Rank #'.($summary['avg_rank'] ?? 'N/A').', SoLV '.($summary['solv_score'] ?? 'N/A')."%\n"
+            .'- Directional Zone Ranks: '.($zonesText ?: 'N/A')."\n"
+            .'- Tracked Keywords: '.($trackedKwText ?: 'None')."\n"
+            .'- Top Area Competitor: '.($leader ? "{$leader['title']} ({$leader['reviews']} reviews)" : 'N/A').' | Review Gap: '.($reviewGap ?? 'N/A')."\n\n"
+            ."{$langNote}\n"
+            ."Return STRICT VALID JSON ONLY (no markdown fences) with this exact structure:\n"
+            ."{\n"
+            ."  \"executive_summary\": \"2-3 sentences summarizing biggest strength and #1 bottleneck\",\n"
+            ."  \"focus_areas\": [\n"
+            ."    {\n"
+            ."      \"priority\": \"P1\",\n"
+            ."      \"area\": \"Short title of what to work on\",\n"
+            ."      \"current_metric\": \"Exact number from the data above\",\n"
+            ."      \"why_it_matters\": \"1 concise sentence\",\n"
+            ."      \"action_steps\": [\"Step 1\", \"Step 2\"]\n"
+            ."    }\n"
+            ."  ],\n"
+            ."  \"quick_wins_this_week\": [\"Task 1\", \"Task 2\", \"Task 3\"]\n"
+            .'}';
+
+        $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
+        $configuredModel = config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
+        $modelsToTry = array_values(array_filter(array_unique([
+            $configuredModel,
+            'gemini-2.5-flash',
+            'gemini-2.0-flash',
+        ])));
+
+        $aiResult = null;
+        $usedModel = null;
+
+        if (! empty($apiKey)) {
+            foreach ($modelsToTry as $model) {
+                try {
+                    $response = Http::timeout(15)->connectTimeout(4)->post(
+                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
+                        [
+                            'contents' => [['parts' => [['text' => $prompt]]]],
+                            'generationConfig' => [
+                                'temperature' => 0.4,
+                                'maxOutputTokens' => 1400,
+                                'responseMimeType' => 'application/json',
+                            ],
+                        ]
+                    );
+
+                    if ($response->successful()) {
+                        $rawText = (string) ($response->json('candidates.0.content.parts.0.text') ?? '');
+                        $cleaned = trim(preg_replace('/^```json\s*|\s*```$/i', '', trim($rawText)));
+                        $decoded = json_decode($cleaned, true);
+                        if (is_array($decoded) && ! empty($decoded['focus_areas'])) {
+                            $aiResult = $decoded;
+                            $usedModel = $model;
+                            break;
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    continue;
+                }
+            }
+        }
+
+        if (! $aiResult) {
+            $aiResult = $this->buildFallbackAiPlan($businessName, $gbpPerformance, $reviewsInsights, $geoAudit);
+            $usedModel = 'data-engine-fallback';
+        }
+
+        return response()->json([
+            'success' => true,
+            'model' => $usedModel,
+            'prompt' => $prompt,
+            'ai_plan' => $aiResult,
+        ]);
+    }
+
+    /**
+     * Deterministic fallback plan when Gemini API is unavailable or unconfigured.
+     *
+     * @param  array<string, mixed>  $gbpPerformance
+     * @param  array<string, mixed>  $reviewsInsights
+     * @param  array<string, mixed>  $geoAudit
+     * @return array<string, mixed>
+     */
+    protected function buildFallbackAiPlan(string $businessName, array $gbpPerformance, array $reviewsInsights, array $geoAudit): array
+    {
+        $summary = $geoAudit['summary'] ?? [];
+        $m = $gbpPerformance['metrics'] ?? [];
+        $focus = [];
+
+        foreach ($reviewsInsights['top_mentions'] ?? [] as $mention) {
+            if (($mention['negative_pct'] ?? 0) >= 5) {
+                $focus[] = [
+                    'priority' => 'P1',
+                    'area' => "Improve Customer Experience: {$mention['topic']}",
+                    'current_metric' => "{$mention['negative_pct']}% negative ({$mention['mentions']} mentions)",
+                    'why_it_matters' => 'Negative review topics directly lower conversion rate and star rating.',
+                    'action_steps' => [
+                        "Audit recent 1★-3★ reviews mentioning \"{$mention['topic']}\" and resolve root operational issues.",
+                        'Reply empathetically to every negative mention and invite them to connect with support.',
+                    ],
+                ];
+                break;
+            }
+        }
+
+        $solv = $summary['solv_score'] ?? null;
+        if ($solv !== null && $solv < 70) {
+            $focus[] = [
+                'priority' => 'P1',
+                'area' => 'Increase Local 3-Pack Visibility (SoLV)',
+                'current_metric' => "SoLV {$solv}% · Avg Rank #".($summary['avg_rank'] ?? '—'),
+                'why_it_matters' => 'Most Google Maps clicks go to the Top 3 positions.',
+                'action_steps' => [
+                    'Add your top-impression search keywords naturally into GBP Services and Business Description.',
+                    'Publish 2 weekly Google Posts with geo-tagged campus/office photos.',
+                ],
+            ];
+        }
+
+        $actionRate = $m['action_rate_pct'] ?? 0;
+        if ($gbpPerformance['connected'] && $actionRate < 5) {
+            $focus[] = [
+                'priority' => 'P2',
+                'area' => 'Boost Profile Views-to-Call/Direction Conversion',
+                'current_metric' => "{$actionRate}% Action Rate ({$m['total_actions']} interactions)",
+                'why_it_matters' => 'High views with low clicks indicate missing call-to-action or outdated photos/hours.',
+                'action_steps' => [
+                    'Update cover photo, campus photos, and clear admission/contact CTA in weekly Posts.',
+                    'Verify primary phone number, website UTM link, and Q&A section.',
+                ],
+            ];
+        }
+
+        return [
+            'executive_summary' => "{$businessName} has strong search visibility, and focusing on low-SoLV keywords, negative review mentions, and conversion CTAs will drive the fastest growth.",
+            'focus_areas' => $focus,
+            'quick_wins_this_week' => [
+                'Reply to all unreplied customer reviews with target service keywords.',
+                'Post 2 fresh updates + 5 high-resolution photos on Google Business Profile.',
+                'Run a Geo-Grid scan on your top 3 highest-impression Search Keywords.',
+            ],
+        ];
+    }
 }
