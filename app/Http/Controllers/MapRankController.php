@@ -974,4 +974,114 @@ class MapRankController extends Controller
             'top_mentions' => $topMentions,
         ];
     }
+
+    /**
+     * Compare all tracked GBP profiles side-by-side to identify which profiles need SEO work most urgently.
+     */
+    public function allProfilesSummary(): JsonResponse
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+
+        $campaigns = MapRankCampaign::query()
+            ->with(['scans' => fn ($q) => $q->where('status', 'completed')->latest('id')->limit(1)])
+            ->get()
+            ->filter(function (MapRankCampaign $campaign) use ($user): bool {
+                if (! $user || $user->isAdmin()) {
+                    return true;
+                }
+                if ($campaign->user_id === $user->id) {
+                    return true;
+                }
+
+                return $user->canAccessLocation($campaign->business_name, (string) ($campaign->location_name ?? ''));
+            });
+
+        $grouped = [];
+        foreach ($campaigns as $c) {
+            $key = $c->location_name ?: ('biz:'.mb_strtolower(trim($c->business_name)));
+            if (! isset($grouped[$key])) {
+                $grouped[$key] = [
+                    'profile_key' => $key,
+                    'business_name' => $c->business_name,
+                    'location_name' => $c->location_name,
+                    'campaigns' => [],
+                ];
+            }
+            $grouped[$key]['campaigns'][] = $c;
+        }
+
+        /** @var GoogleBusinessController $gbpController */
+        $gbpController = app(GoogleBusinessController::class);
+
+        $rows = [];
+        foreach ($grouped as $g) {
+            $list = $g['campaigns'];
+            $scanned = array_values(array_filter($list, fn (MapRankCampaign $c): bool => $c->last_avg_rank !== null));
+            $avgRank = count($scanned) > 0
+                ? round(array_sum(array_map(fn (MapRankCampaign $c): float => (float) $c->last_avg_rank, $scanned)) / count($scanned), 2)
+                : null;
+            $avgTop3 = count($scanned) > 0
+                ? round(array_sum(array_map(fn (MapRankCampaign $c): float => (float) ($c->last_top3_pct ?? 0), $scanned)) / count($scanned), 1)
+                : null;
+            $avgSolv = count($scanned) > 0
+                ? round(array_sum(array_map(fn (MapRankCampaign $c): float => (float) ($c->last_solv_score ?? 0), $scanned)) / count($scanned), 1)
+                : null;
+
+            $totalReviews = null;
+            $avgRating = null;
+            if (! empty($g['location_name'])) {
+                try {
+                    $cached = $gbpController->getServerData('gbp_reviews_'.md5((string) $g['location_name']));
+                    if (is_array($cached)) {
+                        $totalReviews = isset($cached['totalReviewCount']) ? (int) $cached['totalReviewCount'] : null;
+                        $avgRating = isset($cached['averageRating']) ? (float) $cached['averageRating'] : null;
+                    }
+                } catch (\Throwable $e) {
+                }
+            }
+
+            $urgency = 0;
+            $label = 'Not Scanned';
+            $issue = 'Run a Geo-Grid scan to measure local visibility';
+            if ($avgSolv !== null) {
+                $urgency = (int) max(0, min(100, round(100 - $avgSolv)));
+                if ($avgSolv < 35) {
+                    $label = 'Needs Urgent Work';
+                    $issue = "Low SoLV ({$avgSolv}%) & Avg Rank #{$avgRank} — push into Local 3-Pack";
+                } elseif ($avgSolv < 70) {
+                    $label = 'Growth Opportunity';
+                    $issue = "Moderate SoLV ({$avgSolv}%) — expand 3-Pack coverage beyond center";
+                } else {
+                    $label = 'Strong / Maintain';
+                    $issue = "High visibility ({$avgSolv}% SoLV, Avg #{$avgRank}) — keep review velocity steady";
+                }
+            } else {
+                $urgency = 75;
+            }
+
+            $rows[] = [
+                'profile_key' => $g['profile_key'],
+                'business_name' => $g['business_name'],
+                'location_name' => $g['location_name'],
+                'tracked_keywords' => count($list),
+                'scanned_keywords' => count($scanned),
+                'avg_rank' => $avgRank,
+                'avg_top3_pct' => $avgTop3,
+                'avg_solv' => $avgSolv,
+                'total_reviews' => $totalReviews,
+                'average_rating' => $avgRating,
+                'urgency_score' => $urgency,
+                'priority_label' => $label,
+                'top_issue' => $issue,
+            ];
+        }
+
+        usort($rows, fn (array $a, array $b): int => $b['urgency_score'] <=> $a['urgency_score']);
+
+        return response()->json([
+            'success' => true,
+            'profiles' => $rows,
+        ]);
+    }
 }

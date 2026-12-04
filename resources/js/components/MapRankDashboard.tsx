@@ -250,6 +250,23 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   // Simple View State
   const [viewMode, setViewMode] = useState<'geogrid' | 'analysis'>('geogrid');
+  const [auditSubTab, setAuditSubTab] = useState<'single' | 'all'>('single');
+  const [allProfilesSummary, setAllProfilesSummary] = useState<Array<{
+    profile_key: string;
+    business_name: string;
+    location_name: string | null;
+    tracked_keywords: number;
+    scanned_keywords: number;
+    avg_rank: number | null;
+    avg_top3_pct: number | null;
+    avg_solv: number | null;
+    total_reviews: number | null;
+    average_rating: number | null;
+    urgency_score: number;
+    priority_label: string;
+    top_issue: string;
+  }>>([]);
+  const [loadingAllSummary, setLoadingAllSummary] = useState(false);
   const [perfPeriod, setPerfPeriod] = useState<'30d' | '90d' | '6m' | 'custom'>('6m');
   const [customStartDate, setCustomStartDate] = useState(() => {
     const d = new Date();
@@ -464,6 +481,29 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       setLoadingAnalysis(false);
     }
   };
+
+  const fetchAllProfilesSummary = async () => {
+    setLoadingAllSummary(true);
+    try {
+      const res = await fetch('/api/map-rank/all-profiles-summary', {
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setAllProfilesSummary(data.profiles || []);
+      }
+    } catch {
+      // Ignore transient error
+    } finally {
+      setLoadingAllSummary(false);
+    }
+  };
+
+  useEffect(() => {
+    if (viewMode === 'analysis' && auditSubTab === 'all') {
+      fetchAllProfilesSummary();
+    }
+  }, [viewMode, auditSubTab]);
 
   useEffect(() => {
     if (viewMode === 'analysis' && selectedProfile && perfPeriod !== 'custom') {
@@ -1192,20 +1232,156 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
           </motion.div>
         ) : (
           <motion.div variants={staggerContainer} initial="hidden" animate="visible" className="space-y-4">
-            {/* Audit Header */}
+            {/* Audit Header with Single vs All Profiles Priority Toggle */}
             <motion.div variants={staggerItem} className="card px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-sm font-bold text-slate-900">
-                {selectedProfile?.business_name} — Full Google Profile & SEO Report
+              <div className="flex items-center gap-3 flex-wrap">
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setAuditSubTab('single')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                      auditSubTab === 'single' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    This Profile Report
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuditSubTab('all')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                      auditSubTab === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    All Profiles Priority
+                  </button>
+                </div>
+                <span className="text-sm font-bold text-slate-900 hidden md:inline">
+                  {auditSubTab === 'single' ? `${selectedProfile?.business_name} — Full Report` : 'All Profiles — Where to Work First'}
+                </span>
               </div>
-              <button
-                type="button"
-                onClick={handleExportAnalysisReport}
-                className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export Report (.md)</span>
-              </button>
+              {auditSubTab === 'single' && (
+                <button
+                  type="button"
+                  onClick={handleExportAnalysisReport}
+                  className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export Report (.md)</span>
+                </button>
+              )}
             </motion.div>
+
+            {auditSubTab === 'all' ? (
+              <motion.div variants={staggerItem} className="space-y-4">
+                {loadingAllSummary ? (
+                  <div className="card p-12 text-center text-xs text-slate-600 space-y-2">
+                    <RefreshCw className="w-5 h-5 animate-spin mx-auto text-indigo-600" />
+                    <p>Comparing all tracked profiles...</p>
+                  </div>
+                ) : allProfilesSummary.length === 0 ? (
+                  <div className="card p-12 text-center text-xs text-slate-600">
+                    No tracked profiles yet. Add keywords to start comparing profiles.
+                  </div>
+                ) : (
+                  <>
+                    {/* Visual SoLV Comparison Chart Across All Profiles */}
+                    <div className="card p-4 sm:p-5 space-y-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">All Profiles Visibility & Priority Graphic</h3>
+                        <p className="text-xs text-slate-600">
+                          Sorted by urgency — top profiles need SEO & review focus first.
+                        </p>
+                      </div>
+                      <div className="space-y-2.5">
+                        {allProfilesSummary.map(row => {
+                          const solv = row.avg_solv ?? 0;
+                          const barColor =
+                            row.priority_label === 'Needs Urgent Work'
+                              ? 'bg-rose-600'
+                              : row.priority_label === 'Growth Opportunity'
+                              ? 'bg-amber-400'
+                              : row.priority_label === 'Strong / Maintain'
+                              ? 'bg-emerald-600'
+                              : 'bg-slate-300';
+                          return (
+                            <div key={row.profile_key} className="space-y-1">
+                              <div className="flex items-center justify-between text-xs gap-2">
+                                <span className="font-semibold text-slate-900 truncate">{row.business_name}</span>
+                                <span className="font-bold text-slate-800 tabular-nums shrink-0">
+                                  {row.avg_solv !== null ? `SoLV ${row.avg_solv}% · Avg #${row.avg_rank}` : 'Not scanned'}
+                                </span>
+                              </div>
+                              <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                                <div className={`h-full rounded-full ${barColor}`} style={{ width: `${Math.max(4, solv)}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Priority Action Table */}
+                    <div className="card p-4 sm:p-5 space-y-3">
+                      <h3 className="text-sm font-bold text-slate-900">Which Profile Needs Work First?</h3>
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                        <table className="w-full data-table">
+                          <thead>
+                            <tr>
+                              <th>Profile</th>
+                              <th>Priority</th>
+                              <th>Keywords</th>
+                              <th>Avg Rank</th>
+                              <th>SoLV</th>
+                              <th>Recommended Focus</th>
+                              <th>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {allProfilesSummary.map(row => (
+                              <tr key={row.profile_key}>
+                                <td className="font-bold text-slate-900">{row.business_name}</td>
+                                <td>
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-xs font-semibold whitespace-nowrap ${
+                                      row.priority_label === 'Needs Urgent Work'
+                                        ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                                        : row.priority_label === 'Growth Opportunity'
+                                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                        : row.priority_label === 'Strong / Maintain'
+                                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        : 'bg-slate-100 text-slate-700'
+                                    }`}
+                                  >
+                                    {row.priority_label}
+                                  </span>
+                                </td>
+                                <td className="tabular-nums">{row.scanned_keywords}/{row.tracked_keywords}</td>
+                                <td className="tabular-nums font-semibold">{row.avg_rank !== null ? `#${row.avg_rank}` : '—'}</td>
+                                <td className="tabular-nums font-bold text-indigo-700">{row.avg_solv !== null ? `${row.avg_solv}%` : '—'}</td>
+                                <td className="text-slate-700 max-w-xs">{row.top_issue}</td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleSelectProfileByKey(row.profile_key);
+                                      setAuditSubTab('single');
+                                    }}
+                                    className="px-2.5 py-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Open Report
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </motion.div>
+            ) : (
+              <>
 
             {/* Full Google Business Profile Details Card */}
             {selectedProfile && (
@@ -1627,7 +1803,24 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 </div>
 
                 {analysisData.gbp_performance.keywords.length > 0 && (
-                  <div className="space-y-2">
+                  <div className="space-y-3">
+                    {/* Visual Mini Bar Chart for Top 8 Keywords */}
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                      <p className="text-xs font-semibold text-slate-700">Top Search Keywords Visual</p>
+                      <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 items-end h-24 pt-2">
+                        {analysisData.gbp_performance.keywords.slice(0, 8).map(kw => {
+                          const maxImp = analysisData.gbp_performance.keywords[0]?.impressions || 1;
+                          const hPct = Math.max(12, Math.round((kw.impressions / maxImp) * 100));
+                          return (
+                            <div key={kw.keyword} className="flex flex-col items-center h-full justify-end gap-1" title={`${kw.keyword}: ${kw.impressions.toLocaleString()}`}>
+                              <span className="text-[10px] font-bold text-indigo-700 tabular-nums">{kw.impressions >= 1000 ? `${(kw.impressions / 1000).toFixed(1)}k` : kw.impressions}</span>
+                              <div className="w-full max-w-[26px] rounded-t bg-indigo-600" style={{ height: `${hPct}%` }} />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="flex items-center justify-between">
                       <p className="text-xs font-semibold text-slate-700">
                         Top Google Search Keywords ({analysisData.gbp_performance.keywords.length} shown)
@@ -1791,6 +1984,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 ))}
               </div>
             </motion.div>
+              </>
+            )}
           </motion.div>
         )
       ) : loading && campaigns.length === 0 ? (
