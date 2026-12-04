@@ -10,8 +10,8 @@
       "_rolldown-runtime-CbXtAM7H.js"
     ]
   },
-  "_vendor-react-BuuGybZZ.js": {
-    "file": "assets/vendor-react-BuuGybZZ.js",
+  "_vendor-react-CmvOQYRo.js": {
+    "file": "assets/vendor-react-CmvOQYRo.js",
     "name": "vendor-react",
     "imports": [
       "_rolldown-runtime-CbXtAM7H.js",
@@ -19,17 +19,17 @@
     ]
   },
   "resources/js/main.tsx": {
-    "file": "assets/main-B4gM6rHh.js",
+    "file": "assets/main-B771hc4I.js",
     "name": "main",
     "src": "resources/js/main.tsx",
     "isEntry": true,
     "imports": [
       "_rolldown-runtime-CbXtAM7H.js",
       "_vendor-motion-BSBC45Le.js",
-      "_vendor-react-BuuGybZZ.js"
+      "_vendor-react-CmvOQYRo.js"
     ],
     "css": [
-      "assets/main-vmUPh37m.css"
+      "assets/main-CYaig8hA.css"
     ]
   }
 }
