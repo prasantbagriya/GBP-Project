@@ -1214,73 +1214,67 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
               </motion.div>
             )}
 
-            {/* Full Google Performance Report (30 Days) */}
-            <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Google Performance Report (Last 30 Days)</h3>
-                  <p className="text-xs text-slate-600">
-                    {analysisData.gbp_performance.connected
-                      ? 'Live Maps & Search Impressions and Customer Actions from Google Business Profile API'
-                      : analysisData.gbp_performance.note || 'Connect Google Business OAuth to load live 30-day Google Performance metrics.'}
-                  </p>
+            {/* Full Google Performance Report (Last 30 Days — shown when live API data is connected) */}
+            {analysisData.gbp_performance.connected && (
+              <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Google Performance Report (Last 30 Days)</h3>
+                    <p className="text-xs text-slate-600">
+                      Live Maps & Search Impressions and Customer Actions from Google Business Profile API
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    Live Google API
+                  </span>
                 </div>
-                <span
-                  className={`px-2.5 py-1 rounded-md text-xs font-semibold ${
-                    analysisData.gbp_performance.connected
-                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                      : 'bg-slate-100 text-slate-700 border border-slate-200'
-                  }`}
-                >
-                  {analysisData.gbp_performance.connected ? 'Live Google API' : 'OAuth Not Linked'}
-                </span>
-              </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                  <p className="text-slate-600 font-semibold">Maps Impressions</p>
-                  <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
-                    {analysisData.gbp_performance.metrics.maps_impressions.toLocaleString()}
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                    D: {analysisData.gbp_performance.metrics.desktop_maps_impressions.toLocaleString()} · M: {analysisData.gbp_performance.metrics.mobile_maps_impressions.toLocaleString()}
-                  </p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-600 font-semibold">Maps Impressions</p>
+                    <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                      {analysisData.gbp_performance.metrics.maps_impressions.toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      D: {analysisData.gbp_performance.metrics.desktop_maps_impressions.toLocaleString()} · M: {analysisData.gbp_performance.metrics.mobile_maps_impressions.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-600 font-semibold">Search Impressions</p>
+                    <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                      {analysisData.gbp_performance.metrics.search_impressions.toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      D: {analysisData.gbp_performance.metrics.desktop_search_impressions.toLocaleString()} · M: {analysisData.gbp_performance.metrics.mobile_search_impressions.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-600 font-semibold">Website Clicks</p>
+                    <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
+                      {analysisData.gbp_performance.metrics.website_clicks.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-600 font-semibold">Call Clicks</p>
+                    <p className="text-lg font-bold text-emerald-700 mt-1 tabular-nums">
+                      {analysisData.gbp_performance.metrics.call_clicks.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-600 font-semibold">Directions</p>
+                    <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                      {analysisData.gbp_performance.metrics.direction_requests.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-600 font-semibold">Action Rate</p>
+                    <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
+                      {analysisData.gbp_performance.metrics.action_rate_pct}%
+                    </p>
+                  </div>
                 </div>
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                  <p className="text-slate-600 font-semibold">Search Impressions</p>
-                  <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
-                    {analysisData.gbp_performance.metrics.search_impressions.toLocaleString()}
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                    D: {analysisData.gbp_performance.metrics.desktop_search_impressions.toLocaleString()} · M: {analysisData.gbp_performance.metrics.mobile_search_impressions.toLocaleString()}
-                  </p>
-                </div>
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                  <p className="text-slate-600 font-semibold">Website Clicks</p>
-                  <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
-                    {analysisData.gbp_performance.metrics.website_clicks.toLocaleString()}
-                  </p>
-                </div>
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                  <p className="text-slate-600 font-semibold">Call Clicks</p>
-                  <p className="text-lg font-bold text-emerald-700 mt-1 tabular-nums">
-                    {analysisData.gbp_performance.metrics.call_clicks.toLocaleString()}
-                  </p>
-                </div>
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                  <p className="text-slate-600 font-semibold">Directions</p>
-                  <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
-                    {analysisData.gbp_performance.metrics.direction_requests.toLocaleString()}
-                  </p>
-                </div>
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                  <p className="text-slate-600 font-semibold">Action Rate</p>
-                  <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
-                    {analysisData.gbp_performance.metrics.action_rate_pct}%
-                  </p>
-                </div>
-              </div>
-            </motion.div>
+              </motion.div>
+            )}
 
             {/* 4 Health Cards */}
             <motion.div variants={staggerContainer} className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1321,16 +1315,22 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
               </motion.div>
 
               <motion.div variants={staggerItem} className="card p-4">
-                <span className="text-xs font-semibold text-slate-600">30-Day GBP Impressions</span>
+                <span className="text-xs font-semibold text-slate-600">
+                  {analysisData.gbp_performance.connected ? '30-Day GBP Impressions' : 'Avg Local 3-Pack %'}
+                </span>
                 <p className="text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
                   {analysisData.gbp_performance.connected
                     ? analysisData.gbp_performance.metrics.total_impressions.toLocaleString()
-                    : 'Geo-Grid'}
+                    : analysisData.audit.summary.top3_pct !== null
+                    ? `${analysisData.audit.summary.top3_pct}%`
+                    : '—'}
                 </p>
-                <p className="text-xs text-slate-600 mt-1 truncate">
+                <p className="text-xs text-slate-600 mt-1 truncate tabular-nums">
                   {analysisData.gbp_performance.connected
                     ? `${analysisData.gbp_performance.metrics.call_clicks} calls · ${analysisData.gbp_performance.metrics.direction_requests} directions`
-                    : 'Connect GBP OAuth for live impressions'}
+                    : analysisData.audit.summary.avg_rank !== null
+                    ? `Avg Grid Rank #${analysisData.audit.summary.avg_rank}`
+                    : 'Run a scan to measure'}
                 </p>
               </motion.div>
             </motion.div>
@@ -1343,7 +1343,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   <p className="text-xs text-slate-600">Keywords driving impressions and where rankings need work.</p>
                 </div>
 
-                {analysisData.gbp_performance.keywords.length > 0 ? (
+                {analysisData.gbp_performance.keywords.length > 0 && (
                   <div className="space-y-2">
                     <p className="text-xs font-semibold text-slate-700">Top Google Search Keywords (Impressions)</p>
                     <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
@@ -1367,10 +1367,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                         );
                       })}
                     </div>
-                  </div>
-                ) : (
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
-                    {analysisData.gbp_performance.note || 'Connect Google Business OAuth for live search impressions.'}
                   </div>
                 )}
 
