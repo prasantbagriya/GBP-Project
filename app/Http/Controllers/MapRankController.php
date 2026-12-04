@@ -870,10 +870,21 @@ class MapRankController extends Controller
             'campus & infrastructure' => '/\b(campus|infrastructure|building|classroom|classrooms)\b/i',
             'test series & doubt' => '/\b(test\s+series|doubt|doubts|paper)\b/i',
             'nda & defence' => '/\b(nda|defence|ssb|army|sainik)\b/i',
-            'medical & doctors' => '/\b(doctor|doctors|treatment|hospital|nursing|staff)\b/i',
+            'medical & doctors' => '/\b(doctor|doctors|treatment|hospital|nursing|care)\b/i',
+            'staff behavior' => '/\b(staff|reception|warden|counsellor)\b/i',
             'fees & scholarship' => '/\b(fee|fees|scholarship)\b/i',
             'results & selection' => '/\b(result|results|selection|selections|rank)\b/i',
             'food & mess' => '/\b(food|mess|canteen)\b/i',
+            'library & labs' => '/\b(library|lab|labs|laboratory)\b/i',
+            'career & guidance' => '/\b(career|guidance|mentorship|mentor|motivation)\b/i',
+            'safety & security' => '/\b(safe|safety|security|cctv)\b/i',
+            'cleanliness & hygiene' => '/\b(clean|cleanliness|hygiene|neat)\b/i',
+            'transport & bus' => '/\b(bus|transport|conveyance)\b/i',
+            'board & school' => '/\b(board|rbse|cbse|school|olympiad)\b/i',
+            'principal & director' => '/\b(principal|director|hod)\b/i',
+            'study material' => '/\b(material|notes|module|modules|book|books)\b/i',
+            'facilities & sports' => '/\b(facility|facilities|sports|ground|playground)\b/i',
+            'atmosphere & culture' => '/\b(atmosphere|culture|vibe)\b/i',
         ];
 
         $topicStats = [];
@@ -940,7 +951,7 @@ class MapRankController extends Controller
             'analyzed_reviews' => $countedTotal,
             'average_rating' => $cachedAvg,
             'star_distribution' => $distribution,
-            'top_mentions' => array_slice($topMentions, 0, 8),
+            'top_mentions' => array_slice($topMentions, 0, 25),
         ];
     }
 }

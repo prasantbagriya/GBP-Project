@@ -1524,11 +1524,15 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
                   {/* Right: Top Mentions (Positive / Neutral / Negative) */}
                   <div className="lg:col-span-7 space-y-2">
-                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Top Mentions</p>
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Top Mentions ({analysisData.reviews_insights.top_mentions.length})
+                      </p>
+                    </div>
                     {analysisData.reviews_insights.top_mentions.length === 0 ? (
                       <p className="text-xs text-slate-600 py-4">Not enough review comments to extract top mentions yet.</p>
                     ) : (
-                      <div className="space-y-2.5">
+                      <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
                         {analysisData.reviews_insights.top_mentions.map(m => (
                           <div key={m.topic} className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 text-xs">
                             <div className="sm:col-span-4 min-w-0">
