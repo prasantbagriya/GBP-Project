@@ -1440,4 +1440,182 @@ class MapRankController extends Controller
             ],
         ];
     }
+
+    /**
+     * Generate human-reviewable AI reply drafts for unreplied reviews of a profile,
+     * with explicit control over whether to include the target keyword and how many reviews to draft.
+     */
+    public function keywordReplyDrafts(Request $request): JsonResponse
+    {
+        $locationName = trim((string) $request->input('location_name', ''));
+        $businessName = trim((string) $request->input('business_name', ''));
+        $keyword = trim((string) $request->input('keyword', ''));
+        $includeKeyword = filter_var($request->input('include_keyword', true), FILTER_VALIDATE_BOOLEAN);
+        $limit = max(1, min(20, (int) $request->input('limit', 5)));
+
+        if ($locationName === '') {
+            return response()->json(['success' => false, 'error' => 'location_name is required.'], 422);
+        }
+
+        /** @var GoogleBusinessController $gbpController */
+        $gbpController = app(GoogleBusinessController::class);
+        $cached = $gbpController->getServerData('gbp_reviews_'.md5($locationName));
+        if (! is_array($cached) && preg_match('/locations\/(\d+)/', $locationName, $m)) {
+            $cached = $gbpController->getServerData('gbp_reviews_'.md5('locations/'.$m[1]));
+        }
+
+        $reviews = is_array($cached) ? ($cached['reviews'] ?? []) : [];
+        $unreplied = [];
+        foreach ($reviews as $rev) {
+            if (empty($rev['reviewReply']['comment'])) {
+                $unreplied[] = $rev;
+            }
+        }
+
+        usort($unreplied, fn (array $a, array $b): int => strcmp((string) ($b['createTime'] ?? ''), (string) ($a['createTime'] ?? '')));
+        $selected = array_slice($unreplied, 0, $limit);
+
+        if (empty($selected)) {
+            return response()->json([
+                'success' => true,
+                'total_unreplied' => 0,
+                'drafts' => [],
+            ]);
+        }
+
+        $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
+        $model = config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
+
+        $drafts = [];
+        foreach ($selected as $rev) {
+            $reviewer = (string) ($rev['reviewer']['displayName'] ?? 'Customer');
+            $starStr = (string) ($rev['starRating'] ?? 'FIVE');
+            $comment = trim((string) ($rev['comment'] ?? ''));
+            $reviewName = (string) ($rev['name'] ?? '');
+            $reviewId = (string) ($rev['reviewId'] ?? basename($reviewName));
+
+            $draftText = '';
+            if (! empty($apiKey)) {
+                $kwInstruction = ($includeKeyword && $keyword !== '')
+                    ? "Naturally weave the phrase \"{$keyword}\" once into the reply ONLY if it fits the reviewer's context politely and naturally (never force it into a 1-2 star complaint)."
+                    : 'Do NOT force any SEO keyword; focus purely on a warm, authentic human response.';
+
+                $prompt = "You are replying on behalf of \"{$businessName}\" on Google Maps.\n"
+                    ."Reviewer: {$reviewer} | Rating: {$starStr}\n"
+                    .'Review Text: '.($comment !== '' ? "\"{$comment}\"" : '(No written comment, star rating only)')
+                    ."\n\nInstructions:\n"
+                    ."- Understand what the reviewer specifically wrote and respond directly to their point in 2-3 concise, warm sentences.\n"
+                    ."- {$kwInstruction}\n"
+                    .'- Return ONLY the final reply text.';
+
+                try {
+                    $res = Http::timeout(8)->connectTimeout(3)->post(
+                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
+                        [
+                            'contents' => [['parts' => [['text' => $prompt]]]],
+                            'generationConfig' => [
+                                'temperature' => 0.65,
+                                'maxOutputTokens' => 250,
+                            ],
+                        ]
+                    );
+                    if ($res->successful()) {
+                        $draftText = trim((string) ($res->json('candidates.0.content.parts.0.text') ?? ''));
+                    }
+                } catch (\Throwable $e) {
+                }
+            }
+
+            if ($draftText === '') {
+                $isNegative = in_array(strtoupper($starStr), ['ONE', 'TWO'], true);
+                if ($isNegative) {
+                    $draftText = "Thank you for your feedback, {$reviewer}. We are sorry your experience at {$businessName} did not meet expectations. Please contact our team directly so we can resolve this promptly.";
+                } elseif ($includeKeyword && $keyword !== '') {
+                    $draftText = "Thank you so much for your wonderful review, {$reviewer}! We are glad you had a great experience at {$businessName} and appreciate your trust in us for {$keyword}.";
+                } else {
+                    $draftText = "Thank you so much for your kind rating and feedback, {$reviewer}! We truly appreciate your support for {$businessName}.";
+                }
+            }
+
+            $drafts[] = [
+                'reviewName' => $reviewName,
+                'reviewId' => $reviewId,
+                'reviewer' => $reviewer,
+                'starRating' => $starStr,
+                'comment' => $comment,
+                'createTime' => $rev['createTime'] ?? null,
+                'draftReply' => $draftText,
+            ];
+        }
+
+        return response()->json([
+            'success' => true,
+            'total_unreplied' => count($unreplied),
+            'drafts' => $drafts,
+        ]);
+    }
+
+    /**
+     * Read or update the Google Business Profile description directly via Business Information API.
+     */
+    public function gbpDescription(Request $request): JsonResponse
+    {
+        $locationName = trim((string) ($request->input('location_name') ?: $request->query('location_name', '')));
+        if ($locationName === '' || ! preg_match('/locations\/(\d+)/', $locationName, $m)) {
+            return response()->json(['success' => false, 'error' => 'Valid GBP location_name is required.'], 422);
+        }
+        $locationId = $m[1];
+
+        /** @var GoogleBusinessController $gbpController */
+        $gbpController = app(GoogleBusinessController::class);
+        $accessToken = $gbpController->resolveAccessToken();
+        if (! $accessToken) {
+            return response()->json(['success' => false, 'error' => 'Not authenticated with Google Business Profile.'], 401);
+        }
+
+        if ($request->isMethod('get')) {
+            $res = Http::withToken($accessToken)
+                ->timeout(8)
+                ->get("https://mybusinessbusinessinformation.googleapis.com/v1/locations/{$locationId}", [
+                    'readMask' => 'profile.description',
+                ]);
+
+            if (! $res->successful()) {
+                return response()->json([
+                    'success' => false,
+                    'error' => $res->json('error.message') ?? 'Could not fetch GBP description.',
+                ], 400);
+            }
+
+            return response()->json([
+                'success' => true,
+                'description' => (string) ($res->json('profile.description') ?? ''),
+            ]);
+        }
+
+        $description = mb_substr(trim((string) $request->input('description', '')), 0, 750);
+        if ($description === '') {
+            return response()->json(['success' => false, 'error' => 'Description cannot be empty.'], 422);
+        }
+
+        $patchRes = Http::withToken($accessToken)
+            ->timeout(10)
+            ->patch("https://mybusinessbusinessinformation.googleapis.com/v1/locations/{$locationId}?updateMask=profile.description", [
+                'profile' => [
+                    'description' => $description,
+                ],
+            ]);
+
+        if (! $patchRes->successful()) {
+            return response()->json([
+                'success' => false,
+                'error' => $patchRes->json('error.message') ?? 'Failed to update GBP description.',
+            ], 400);
+        }
+
+        return response()->json([
+            'success' => true,
+            'description' => $description,
+        ]);
+    }
 }

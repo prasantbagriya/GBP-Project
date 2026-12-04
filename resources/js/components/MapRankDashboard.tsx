@@ -300,6 +300,38 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const [loadingAiPlan, setLoadingAiPlan] = useState(false);
   const [showAiPrompt, setShowAiPrompt] = useState(false);
   const [selectedBoostKeywordUuid, setSelectedBoostKeywordUuid] = useState<string | null>(null);
+  const [toolkitTab, setToolkitTab] = useState<'post' | 'replies' | 'services' | 'link'>('post');
+  const [toolkitNotice, setToolkitNotice] = useState<string | null>(null);
+
+  // Tab 1: Keyword Post Draft -> Human Edit -> Publish
+  const [postDraftText, setPostDraftText] = useState('');
+  const [generatingPost, setGeneratingPost] = useState(false);
+  const [publishingPost, setPublishingPost] = useState(false);
+
+  // Tab 2: Human-Controlled Review Replies
+  const [replyIncludeKeyword, setReplyIncludeKeyword] = useState(true);
+  const [replyLimit, setReplyLimit] = useState(5);
+  const [loadingDrafts, setLoadingDrafts] = useState(false);
+  const [publishingReplies, setPublishingReplies] = useState(false);
+  const [replyDrafts, setReplyDrafts] = useState<Array<{
+    reviewName: string;
+    reviewId: string;
+    reviewer: string;
+    starRating: string;
+    comment: string;
+    draftReply: string;
+    approved: boolean;
+    published?: boolean;
+  }>>([]);
+
+  // Tab 3: GBP Services & Description
+  const [addingService, setAddingService] = useState(false);
+  const [gbpDescText, setGbpDescText] = useState('');
+  const [loadingDesc, setLoadingDesc] = useState(false);
+  const [savingDesc, setSavingDesc] = useState(false);
+
+  // Tab 4: Official Review Link
+  const [officialReviewUrl, setOfficialReviewUrl] = useState<string | null>(null);
   const [copiedToolkitKey, setCopiedToolkitKey] = useState<string | null>(null);
   const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
   const [mapZoomOffset, setMapZoomOffset] = useState(0);
@@ -2274,11 +2306,12 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 </div>
               )}
 
-              {/* Keyword + Location Optimization Toolkit */}
+              {/* Human-Controlled Keyword + Location Execution Center */}
               {selectedBoostKeywordUuid && (() => {
                 const kwRow = analysisData.audit.keyword_performance.find(k => k.uuid === selectedBoostKeywordUuid);
                 if (!kwRow) return null;
                 const bizName = selectedProfile?.business_name || 'Our Business';
+                const locName = selectedProfile?.location_name || '';
                 const addr = selectedProfile?.address || 'Sikar, Rajasthan';
                 const weakDirs = analysisData.audit.zone_analysis
                   .filter(z => z.direction !== 'Center' && z.avg_rank !== null && z.avg_rank > 3)
@@ -2286,8 +2319,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   .slice(0, 2)
                   .map(z => `${z.direction} (Avg #${z.avg_rank})`);
 
-                const gbpPostDraft = `Looking for ${kwRow.keyword}? Visit ${bizName} at ${addr}. Experience proven results, expert guidance, and dedicated support. Call or get directions on Google Maps today!`;
-                const reviewPrompt = `If you had a great experience at ${bizName}, please mention "${kwRow.keyword}" and our location (${addr.split(',')[0]}) in your Google review — it helps local families find us!`;
+                const defaultPost = `Looking for ${kwRow.keyword}? Visit ${bizName} at ${addr}. Experience proven results, expert guidance, and dedicated support. Call or get directions on Google Maps today!`;
+                const reviewPrompt = `If you had a great experience at ${bizName}, please mention "${kwRow.keyword}" and our location (${addr.split(',')[0]}) in your Google review${officialReviewUrl ? `:\n${officialReviewUrl}` : '!'}`;
 
                 const copyBlock = (key: string, txt: string) => {
                   navigator.clipboard?.writeText(txt);
@@ -2295,16 +2328,224 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   setTimeout(() => setCopiedToolkitKey(null), 1800);
                 };
 
+                const handleGenerateAiPostDraft = async () => {
+                  setGeneratingPost(true);
+                  setToolkitNotice(null);
+                  try {
+                    const topic = `${kwRow.keyword} at ${bizName}${weakDirs.length > 0 ? ` serving ${weakDirs.join(' & ')}` : ''}`;
+                    const res = await fetch('/api/gbp/posts/ai-post', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                      body: JSON.stringify({
+                        businessName: bizName,
+                        topicType: 'STANDARD',
+                        promptTopic: topic,
+                        existingText: postDraftText || defaultPost,
+                      }),
+                    });
+                    const data = await res.json();
+                    if (data.success && data.postText) {
+                      setPostDraftText(data.postText);
+                    } else {
+                      setPostDraftText(defaultPost);
+                    }
+                  } catch {
+                    setPostDraftText(defaultPost);
+                  } finally {
+                    setGeneratingPost(false);
+                  }
+                };
+
+                const handlePublishPostToGoogle = async () => {
+                  const textToPublish = (postDraftText || defaultPost).trim();
+                  if (!locName || !textToPublish) return;
+                  setPublishingPost(true);
+                  setToolkitNotice(null);
+                  try {
+                    const res = await fetch('/api/gbp/posts', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                      body: JSON.stringify({
+                        locationName: locName,
+                        summary: textToPublish,
+                        topicType: 'STANDARD',
+                      }),
+                    });
+                    const data = await res.json();
+                    if (res.ok && !data.error) {
+                      setToolkitNotice(`Post published directly to Google Business Profile for "${kwRow.keyword}"!`);
+                    } else {
+                      setToolkitNotice(`Post publish failed: ${data.error || 'Check GBP OAuth connection.'}`);
+                    }
+                  } catch {
+                    setToolkitNotice('Network error while publishing post to Google.');
+                  } finally {
+                    setPublishingPost(false);
+                  }
+                };
+
+                const handleLoadReplyDrafts = async () => {
+                  if (!locName) return;
+                  setLoadingDrafts(true);
+                  setToolkitNotice(null);
+                  try {
+                    const res = await fetch('/api/map-rank/keyword-reply-drafts', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                      body: JSON.stringify({
+                        location_name: locName,
+                        business_name: bizName,
+                        keyword: kwRow.keyword,
+                        include_keyword: replyIncludeKeyword,
+                        limit: replyLimit,
+                      }),
+                    });
+                    const data = await res.json();
+                    if (data.success) {
+                      setReplyDrafts(
+                        (data.drafts || []).map((d: any) => ({ ...d, approved: true, published: false }))
+                      );
+                      if ((data.drafts || []).length === 0) {
+                        setToolkitNotice('No unreplied reviews found for this profile!');
+                      }
+                    } else {
+                      setToolkitNotice(data.error || 'Could not load unreplied review drafts.');
+                    }
+                  } catch {
+                    setToolkitNotice('Failed to load reply drafts.');
+                  } finally {
+                    setLoadingDrafts(false);
+                  }
+                };
+
+                const handlePublishApprovedReplies = async () => {
+                  const toSend = replyDrafts.filter(d => d.approved && !d.published && d.draftReply.trim() !== '');
+                  if (!locName || toSend.length === 0) return;
+                  setPublishingReplies(true);
+                  setToolkitNotice(null);
+                  let sentCount = 0;
+                  for (const item of toSend) {
+                    try {
+                      const res = await fetch('/api/gbp/reviews/reply', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        body: JSON.stringify({
+                          locationName: locName,
+                          reviewName: item.reviewName,
+                          reviewId: item.reviewId,
+                          comment: item.draftReply.trim(),
+                        }),
+                      });
+                      const data = await res.json();
+                      if (res.ok && !data.error) {
+                        sentCount++;
+                        setReplyDrafts(prev =>
+                          prev.map(r => (r.reviewId === item.reviewId ? { ...r, published: true } : r))
+                        );
+                      }
+                    } catch {
+                      // Continue remaining approved replies
+                    }
+                  }
+                  setPublishingReplies(false);
+                  setToolkitNotice(`Published ${sentCount} of ${toSend.length} approved replies to Google!`);
+                };
+
+                const handleAddKeywordService = async () => {
+                  if (!locName) return;
+                  setAddingService(true);
+                  setToolkitNotice(null);
+                  try {
+                    const res = await fetch('/api/gbp/services', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                      body: JSON.stringify({
+                        locationName: locName,
+                        name: kwRow.keyword,
+                        category: selectedProfile?.category || 'General',
+                        description: `${kwRow.keyword} at ${bizName}, ${addr}`,
+                      }),
+                    });
+                    const data = await res.json();
+                    if (res.ok && !data.error) {
+                      setToolkitNotice(`"${kwRow.keyword}" added to Google Business Profile Services!`);
+                    } else {
+                      setToolkitNotice(`Service update issue: ${data.error || 'Could not add service.'}`);
+                    }
+                  } catch {
+                    setToolkitNotice('Failed to add GBP service.');
+                  } finally {
+                    setAddingService(false);
+                  }
+                };
+
+                const handleLoadDescription = async () => {
+                  if (!locName) return;
+                  setLoadingDesc(true);
+                  setToolkitNotice(null);
+                  try {
+                    const res = await fetch(`/api/map-rank/gbp-description?location_name=${encodeURIComponent(locName)}`);
+                    const data = await res.json();
+                    if (data.success) {
+                      setGbpDescText(data.description || '');
+                    } else {
+                      setToolkitNotice(data.error || 'Could not load description.');
+                    }
+                  } catch {
+                    setToolkitNotice('Failed to load GBP description.');
+                  } finally {
+                    setLoadingDesc(false);
+                  }
+                };
+
+                const handleSaveDescription = async () => {
+                  if (!locName || !gbpDescText.trim()) return;
+                  setSavingDesc(true);
+                  setToolkitNotice(null);
+                  try {
+                    const res = await fetch('/api/map-rank/gbp-description', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                      body: JSON.stringify({ location_name: locName, description: gbpDescText.trim() }),
+                    });
+                    const data = await res.json();
+                    if (data.success) {
+                      setToolkitNotice('Business Description updated on Google Business Profile!');
+                    } else {
+                      setToolkitNotice(data.error || 'Could not save description.');
+                    }
+                  } catch {
+                    setToolkitNotice('Failed to save GBP description.');
+                  } finally {
+                    setSavingDesc(false);
+                  }
+                };
+
+                const handleFetchReviewLink = async () => {
+                  if (!locName) return;
+                  try {
+                    const res = await fetch(`/api/gbp/review-link?locationName=${encodeURIComponent(locName)}`);
+                    const data = await res.json();
+                    if (data.reviewLink || data.writeReviewUrl) {
+                      setOfficialReviewUrl(data.writeReviewUrl || data.reviewLink);
+                    }
+                  } catch {
+                    // Ignore
+                  }
+                };
+
+                const approvedCount = replyDrafts.filter(d => d.approved && !d.published).length;
+
                 return (
-                  <div className="p-4 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3 text-xs">
+                  <div className="p-4 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3.5 text-xs">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div>
                         <p className="text-sm font-bold text-indigo-950">
-                          Location Action Toolkit: "{kwRow.keyword}"
+                          Human-Controlled Keyword Execution: "{kwRow.keyword}"
                         </p>
                         <p className="text-slate-700 mt-0.5">
-                          Current Avg Rank: <strong>{kwRow.avg_rank ? `#${kwRow.avg_rank}` : 'Unscanned'}</strong> · SoLV: <strong>{kwRow.solv_score ?? 0}%</strong>
-                          {weakDirs.length > 0 ? ` · Priority Weak Zones: ${weakDirs.join(', ')}` : ''}
+                          Avg Rank: <strong>{kwRow.avg_rank ? `#${kwRow.avg_rank}` : 'Unscanned'}</strong> · SoLV: <strong>{kwRow.solv_score ?? 0}%</strong>
+                          {weakDirs.length > 0 ? ` · Weak Zones: ${weakDirs.join(', ')}` : ''}
                         </p>
                       </div>
                       <button
@@ -2316,46 +2557,266 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div className="p-3 rounded-lg bg-white border border-indigo-200/80 space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-900">1. Ready Google Post (Copy & Publish)</span>
+                    {/* 4 Execution Tabs */}
+                    <div className="inline-flex rounded-lg bg-white p-0.5 border border-indigo-200 flex-wrap gap-0.5">
+                      {([
+                        { id: 'post', label: '1. Publish Post' },
+                        { id: 'replies', label: '2. Review Replies (Control)' },
+                        { id: 'services', label: '3. Services & Description' },
+                        { id: 'link', label: '4. Review Link' },
+                      ] as const).map(tab => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => {
+                            setToolkitTab(tab.id);
+                            setToolkitNotice(null);
+                            if (tab.id === 'services' && gbpDescText === '') handleLoadDescription();
+                            if (tab.id === 'link' && !officialReviewUrl) handleFetchReviewLink();
+                          }}
+                          className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                            toolkitTab === tab.id ? 'bg-indigo-600 text-white' : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {toolkitNotice && (
+                      <div className="p-2.5 rounded-lg bg-white border border-indigo-300 text-indigo-950 font-semibold">
+                        {toolkitNotice}
+                      </div>
+                    )}
+
+                    {/* TAB 1: PUBLISH KEYWORD POST */}
+                    {toolkitTab === 'post' && (
+                      <div className="p-3.5 rounded-lg bg-white border border-indigo-200/80 space-y-2.5">
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <span className="font-bold text-slate-900">Edit & Publish Google Post for "{kwRow.keyword}"</span>
                           <button
                             type="button"
-                            onClick={() => copyBlock('post', gbpPostDraft)}
-                            className="text-indigo-600 font-semibold flex items-center gap-1 cursor-pointer"
+                            onClick={handleGenerateAiPostDraft}
+                            disabled={generatingPost}
+                            className="h-8 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
-                            {copiedToolkitKey === 'post' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                            <span>{copiedToolkitKey === 'post' ? 'Copied' : 'Copy'}</span>
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>{generatingPost ? 'Writing...' : 'Generate AI Post'}</span>
                           </button>
                         </div>
-                        <p className="text-slate-700 leading-relaxed">{gbpPostDraft}</p>
+                        <textarea
+                          rows={4}
+                          value={postDraftText || defaultPost}
+                          onChange={e => setPostDraftText(e.target.value)}
+                          className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-900 text-xs leading-relaxed"
+                        />
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => copyBlock('post', postDraftText || defaultPost)}
+                            className="h-8 px-3 rounded-lg border border-slate-200 text-slate-700 font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedToolkitKey === 'post' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedToolkitKey === 'post' ? 'Copied' : 'Copy Text'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handlePublishPostToGoogle}
+                            disabled={publishingPost || !locName}
+                            className="h-8 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {publishingPost ? 'Publishing...' : 'Publish Post to Google'}
+                          </button>
+                        </div>
                       </div>
+                    )}
 
-                      <div className="p-3 rounded-lg bg-white border border-indigo-200/80 space-y-1.5">
+                    {/* TAB 2: HUMAN-CONTROLLED REVIEW REPLIES */}
+                    {toolkitTab === 'replies' && (
+                      <div className="p-3.5 rounded-lg bg-white border border-indigo-200/80 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-slate-100">
+                          <div className="flex items-center gap-4 flex-wrap">
+                            <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={replyIncludeKeyword}
+                                onChange={e => setReplyIncludeKeyword(e.target.checked)}
+                                className="rounded border-slate-300 text-indigo-600"
+                              />
+                              <span>Include keyword "{kwRow.keyword}" in replies</span>
+                            </label>
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-slate-700">How many reviews:</span>
+                              <select
+                                value={replyLimit}
+                                onChange={e => setReplyLimit(Number(e.target.value))}
+                                className="h-8 px-2 rounded-lg border border-slate-300 bg-slate-50 font-semibold text-slate-900"
+                              >
+                                <option value={3}>3 reviews</option>
+                                <option value={5}>5 reviews</option>
+                                <option value={10}>10 reviews</option>
+                                <option value={15}>15 reviews</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleLoadReplyDrafts}
+                            disabled={loadingDrafts || !locName}
+                            className="h-8 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>{loadingDrafts ? 'Drafting...' : 'Load & Draft AI Replies'}</span>
+                          </button>
+                        </div>
+
+                        {replyDrafts.length === 0 ? (
+                          <p className="text-slate-600 py-2">
+                            Click <strong>Load & Draft AI Replies</strong> to preview unreplied reviews and edit each reply before publishing. Nothing is posted until you approve.
+                          </p>
+                        ) : (
+                          <div className="space-y-3">
+                            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                              {replyDrafts.map(item => (
+                                <div key={item.reviewId} className={`p-3 rounded-lg border space-y-2 ${item.published ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-200'}`}>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label className="flex items-center gap-2 font-bold text-slate-900 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={item.approved}
+                                        disabled={item.published}
+                                        onChange={e =>
+                                          setReplyDrafts(prev =>
+                                            prev.map(r => (r.reviewId === item.reviewId ? { ...r, approved: e.target.checked } : r))
+                                          )
+                                        }
+                                        className="rounded border-slate-300 text-indigo-600"
+                                      />
+                                      <span>{item.reviewer}</span>
+                                      <span className="text-amber-600 font-semibold">({item.starRating})</span>
+                                    </label>
+                                    {item.published && (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                                        Published
+                                      </span>
+                                    )}
+                                  </div>
+                                  {item.comment && (
+                                    <p className="text-slate-700 italic bg-white p-2 rounded border border-slate-200">
+                                      "{item.comment}"
+                                    </p>
+                                  )}
+                                  <textarea
+                                    rows={2}
+                                    disabled={item.published}
+                                    value={item.draftReply}
+                                    onChange={e =>
+                                      setReplyDrafts(prev =>
+                                        prev.map(r => (r.reviewId === item.reviewId ? { ...r, draftReply: e.target.value } : r))
+                                      )
+                                    }
+                                    className="w-full p-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-xs"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center justify-end pt-1">
+                              <button
+                                type="button"
+                                onClick={handlePublishApprovedReplies}
+                                disabled={publishingReplies || approvedCount === 0}
+                                className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {publishingReplies ? 'Publishing...' : `Publish Approved Replies (${approvedCount})`}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* TAB 3: GBP SERVICES & DESCRIPTION */}
+                    {toolkitTab === 'services' && (
+                      <div className="p-3.5 rounded-lg bg-white border border-indigo-200/80 space-y-3">
+                        <div className="flex items-center justify-between gap-2 flex-wrap pb-2.5 border-b border-slate-100">
+                          <div>
+                            <p className="font-bold text-slate-900">Add "{kwRow.keyword}" as a GBP Service</p>
+                            <p className="text-slate-600">Directly registers this keyword in Google Business Profile Services.</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleAddKeywordService}
+                            disabled={addingService || !locName}
+                            className="h-8 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {addingService ? 'Adding...' : 'Add to GBP Services'}
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-bold text-slate-900">GBP Business Description (Max 750 chars)</p>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setGbpDescText(prev => (prev ? `${prev} ${kwRow.keyword}` : `${bizName} offers ${kwRow.keyword} in ${addr}.`).slice(0, 750))}
+                                className="text-indigo-600 font-semibold cursor-pointer"
+                              >
+                                + Insert Keyword
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleLoadDescription}
+                                disabled={loadingDesc}
+                                className="text-slate-600 font-semibold cursor-pointer"
+                              >
+                                {loadingDesc ? 'Loading...' : 'Reload'}
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            rows={3}
+                            maxLength={750}
+                            value={gbpDescText}
+                            onChange={e => setGbpDescText(e.target.value)}
+                            placeholder="Load or write your Google Business Profile description..."
+                            className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-900 text-xs"
+                          />
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500 tabular-nums">{gbpDescText.length}/750 characters</span>
+                            <button
+                              type="button"
+                              onClick={handleSaveDescription}
+                              disabled={savingDesc || !gbpDescText.trim() || !locName}
+                              className="h-8 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              {savingDesc ? 'Saving...' : 'Save Description to Google'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* TAB 4: OFFICIAL REVIEW LINK + PROMPT */}
+                    {toolkitTab === 'link' && (
+                      <div className="p-3.5 rounded-lg bg-white border border-indigo-200/80 space-y-2">
                         <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-900">2. Customer Review Keyword Prompt</span>
+                          <span className="font-bold text-slate-900">Official Google Review Link + Keyword Prompt</span>
                           <button
                             type="button"
                             onClick={() => copyBlock('rev', reviewPrompt)}
                             className="text-indigo-600 font-semibold flex items-center gap-1 cursor-pointer"
                           >
                             {copiedToolkitKey === 'rev' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                            <span>{copiedToolkitKey === 'rev' ? 'Copied' : 'Copy'}</span>
+                            <span>{copiedToolkitKey === 'rev' ? 'Copied' : 'Copy Message'}</span>
                           </button>
                         </div>
-                        <p className="text-slate-700 leading-relaxed">{reviewPrompt}</p>
+                        <p className="text-slate-700 leading-relaxed whitespace-pre-line">{reviewPrompt}</p>
                       </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-indigo-200/80 space-y-1">
-                      <p className="font-bold text-slate-900">3. Local Ranking Checklist for "{kwRow.keyword}"</p>
-                      <ul className="list-disc pl-4 space-y-1 text-slate-700">
-                        <li>Add <strong>"{kwRow.keyword}"</strong> as a dedicated Service under GBP → Edit Services.</li>
-                        <li>Add a Q&A on your profile asking & answering about <strong>"{kwRow.keyword}"</strong> near {addr.split(',')[0]}.</li>
-                        <li>Upload 3–5 geo-tagged photos from your {addr.split(',')[0]} campus/location this week.</li>
-                      </ul>
-                    </div>
+                    )}
                   </div>
                 );
               })()}
