@@ -46,7 +46,7 @@ return [
         'redirect_uri' => env('GOOGLE_REDIRECT_URI'),
     ],
 
-    'facebook' => [
+    'dataforseo' => [\n        'login' => env('DATAFORSEO_LOGIN'),\n        'password' => env('DATAFORSEO_PASSWORD'),\n    ],\n\n    'facebook' => [
         'app_id' => env('FACEBOOK_APP_ID'),
         'app_secret' => env('FACEBOOK_APP_SECRET'),
         'redirect_uri' => env('FACEBOOK_REDIRECT_URI'),
