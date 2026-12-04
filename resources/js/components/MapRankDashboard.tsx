@@ -192,6 +192,19 @@ interface ProfileAnalysisResponse {
     };
     note?: string | null;
   };
+  reviews_insights?: {
+    total_reviews: number;
+    analyzed_reviews: number;
+    average_rating: number | null;
+    star_distribution: Array<{ star: number; count: number; pct: number }>;
+    top_mentions: Array<{
+      topic: string;
+      mentions: number;
+      positive_pct: number;
+      negative_pct: number;
+      neutral_pct: number;
+    }>;
+  };
   audit: {
     summary: {
       total_keywords: number;
@@ -1461,6 +1474,86 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 </>
               )}
             </motion.div>
+
+            {/* Customer Reviews & Top Mentions (Google Reviews Tab Equivalent) */}
+            {analysisData.reviews_insights && analysisData.reviews_insights.analyzed_reviews > 0 && (
+              <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Customer Reviews & Top Mentions (All Time)</h3>
+                    <p className="text-xs text-slate-600 tabular-nums">
+                      Based on {analysisData.reviews_insights.analyzed_reviews.toLocaleString()} synced Google reviews
+                      {analysisData.reviews_insights.total_reviews > 0
+                        ? ` (${analysisData.reviews_insights.total_reviews.toLocaleString()} total on Google)`
+                        : ''}
+                    </p>
+                  </div>
+                  {analysisData.reviews_insights.average_rating && (
+                    <div className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-xs font-bold tabular-nums">
+                      <Star className="w-3.5 h-3.5 text-amber-500 fill-current" />
+                      <span>{Number(analysisData.reviews_insights.average_rating).toFixed(1)} Google Review Score</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  {/* Left: 5★ to 1★ Star Distribution */}
+                  <div className="lg:col-span-5 space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Rating Breakdown</p>
+                    <div className="space-y-2">
+                      {analysisData.reviews_insights.star_distribution.map(row => (
+                        <div key={row.star} className="flex items-center gap-2.5 text-xs">
+                          <span className="w-8 font-semibold text-slate-800 flex items-center gap-0.5 tabular-nums shrink-0">
+                            {row.star} <Star className="w-3 h-3 text-amber-500 fill-current" />
+                          </span>
+                          <div className="flex-1 h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                row.star >= 4 ? 'bg-amber-400' : row.star === 3 ? 'bg-slate-400' : 'bg-rose-500'
+                              }`}
+                              style={{ width: `${row.pct}%` }}
+                            />
+                          </div>
+                          <span className="w-20 text-right font-bold text-slate-800 tabular-nums shrink-0">
+                            {row.pct}% ({row.count.toLocaleString()})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Right: Top Mentions (Positive / Neutral / Negative) */}
+                  <div className="lg:col-span-7 space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Top Mentions</p>
+                    {analysisData.reviews_insights.top_mentions.length === 0 ? (
+                      <p className="text-xs text-slate-600 py-4">Not enough review comments to extract top mentions yet.</p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {analysisData.reviews_insights.top_mentions.map(m => (
+                          <div key={m.topic} className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 text-xs">
+                            <div className="sm:col-span-4 min-w-0">
+                              <p className="font-semibold text-slate-900 truncate capitalize">{m.topic}</p>
+                              <p className="text-[11px] text-slate-600 tabular-nums">{m.mentions} mentions</p>
+                            </div>
+                            <div className="sm:col-span-8 space-y-1">
+                              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden flex">
+                                <div className="h-full bg-emerald-600" style={{ width: `${m.positive_pct}%` }} />
+                                <div className="h-full bg-slate-300" style={{ width: `${m.neutral_pct}%` }} />
+                                <div className="h-full bg-rose-500" style={{ width: `${m.negative_pct}%` }} />
+                              </div>
+                              <div className="flex items-center justify-between text-[11px] font-semibold tabular-nums">
+                                <span className="text-emerald-700">{m.positive_pct}% positive</span>
+                                <span className="text-rose-700">{m.negative_pct}% negative</span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </motion.div>
+            )}
 
             {/* 4 Health Cards */}
             <motion.div variants={staggerContainer} className="grid grid-cols-2 lg:grid-cols-4 gap-3">

@@ -235,6 +235,7 @@ class MapRankController extends Controller
             ->values();
 
         $gbpPerformance = $this->fetchGbpPerformanceInsights($locationName, $period, $customStart, $customEnd);
+        $reviewsInsights = $this->buildReviewsInsights($locationName, $knownReviews, $knownRating);
         $geoAudit = $this->buildGeoGridProfileAudit($campaigns, $businessName, $knownReviews, $knownRating, $gbpPerformance);
 
         return response()->json([
@@ -244,6 +245,7 @@ class MapRankController extends Controller
                 'location_name' => $locationName !== '' ? $locationName : null,
             ],
             'gbp_performance' => $gbpPerformance,
+            'reviews_insights' => $reviewsInsights,
             'audit' => $geoAudit,
         ]);
     }
@@ -758,6 +760,126 @@ class MapRankController extends Controller
                 'review_gap' => $reviewGap,
             ],
             'improvement_plan' => $plan,
+        ];
+    }
+
+    /**
+     * Build All-Time Star Distribution and Top Mentions (Positive / Neutral / Negative) from cached GBP reviews.
+     *
+     * @return array<string, mixed>
+     */
+    protected function buildReviewsInsights(string $locationName, ?int $knownReviews, ?float $knownRating): array
+    {
+        $reviews = [];
+        $cachedTotal = $knownReviews;
+        $cachedAvg = $knownRating;
+
+        if ($locationName !== '') {
+            try {
+                /** @var GoogleBusinessController $gbpController */
+                $gbpController = app(GoogleBusinessController::class);
+                $cached = $gbpController->getServerData('gbp_reviews_'.md5($locationName));
+                if (! is_array($cached) && preg_match('/locations\/(\d+)/', $locationName, $m)) {
+                    $cached = $gbpController->getServerData('gbp_reviews_'.md5('locations/'.$m[1]));
+                }
+                if (is_array($cached)) {
+                    $reviews = $cached['reviews'] ?? [];
+                    if ($cachedTotal === null && isset($cached['totalReviewCount'])) {
+                        $cachedTotal = (int) $cached['totalReviewCount'];
+                    }
+                    if ($cachedAvg === null && isset($cached['averageRating'])) {
+                        $cachedAvg = (float) $cached['averageRating'];
+                    }
+                }
+            } catch (\Throwable $e) {
+            }
+        }
+
+        $starMap = ['FIVE' => 5, 'FOUR' => 4, 'THREE' => 3, 'TWO' => 2, 'ONE' => 1];
+        $counts = [5 => 0, 4 => 0, 3 => 0, 2 => 0, 1 => 0];
+
+        $topicPatterns = [
+            'hostel facilities' => '/\bhostel(\s+facilit(y|ies))?\b/i',
+            'jee coaching' => '/\bjee(\s+coaching)?\b/i',
+            'neet coaching' => '/\bneet(\s+coaching)?\b/i',
+            'discipline' => '/\bdisciplin(e|ed)\b/i',
+            'supportive teachers' => '/\b(supportive\s+)?(teacher|teachers|faculty|faculties|sir|mam)\b/i',
+            'study environment' => '/\b(study\s+)?environment\b/i',
+            'management' => '/\bmanagement\b/i',
+            'campus & infrastructure' => '/\b(campus|infrastructure|building|classroom|classrooms)\b/i',
+            'test series & doubt' => '/\b(test\s+series|doubt|doubts|paper)\b/i',
+            'nda & defence' => '/\b(nda|defence|ssb|army|sainik)\b/i',
+            'medical & doctors' => '/\b(doctor|doctors|treatment|hospital|nursing|staff)\b/i',
+            'fees & scholarship' => '/\b(fee|fees|scholarship)\b/i',
+            'results & selection' => '/\b(result|results|selection|selections|rank)\b/i',
+            'food & mess' => '/\b(food|mess|canteen)\b/i',
+        ];
+
+        $topicStats = [];
+        foreach ($topicPatterns as $label => $regex) {
+            $topicStats[$label] = ['mentions' => 0, 'pos' => 0, 'neg' => 0, 'neu' => 0];
+        }
+
+        foreach ($reviews as $rev) {
+            $rawStar = strtoupper((string) ($rev['starRating'] ?? 'FIVE'));
+            $stars = $starMap[$rawStar] ?? (is_numeric($rawStar) ? (int) $rawStar : 5);
+            if ($stars >= 1 && $stars <= 5) {
+                $counts[$stars]++;
+            }
+
+            $comment = trim((string) ($rev['comment'] ?? ''));
+            if ($comment === '') {
+                continue;
+            }
+
+            foreach ($topicPatterns as $label => $regex) {
+                if (preg_match($regex, $comment)) {
+                    $topicStats[$label]['mentions']++;
+                    if ($stars >= 4) {
+                        $topicStats[$label]['pos']++;
+                    } elseif ($stars <= 2) {
+                        $topicStats[$label]['neg']++;
+                    } else {
+                        $topicStats[$label]['neu']++;
+                    }
+                }
+            }
+        }
+
+        $countedTotal = array_sum($counts);
+        $distribution = [];
+        foreach ([5, 4, 3, 2, 1] as $star) {
+            $cnt = $counts[$star];
+            $distribution[] = [
+                'star' => $star,
+                'count' => $cnt,
+                'pct' => $countedTotal > 0 ? round(($cnt / $countedTotal) * 100) : 0,
+            ];
+        }
+
+        $topMentions = [];
+        foreach ($topicStats as $topic => $st) {
+            if ($st['mentions'] < 2) {
+                continue;
+            }
+            $mCount = $st['mentions'];
+            $topMentions[] = [
+                'topic' => $topic,
+                'mentions' => $mCount,
+                'positive_pct' => (int) round(($st['pos'] / $mCount) * 100),
+                'negative_pct' => (int) round(($st['neg'] / $mCount) * 100),
+                'neutral_pct' => (int) round(($st['neu'] / $mCount) * 100),
+            ];
+        }
+
+        usort($topMentions, fn (array $a, array $b): int => $b['mentions'] <=> $a['mentions']);
+
+        return [
+            'total_reviews' => $cachedTotal ?? $countedTotal,
+            'analyzed_reviews' => $countedTotal,
+            'average_rating' => $cachedAvg,
+            'star_distribution' => $distribution,
+            'top_mentions' => array_slice($topMentions, 0, 8),
         ];
     }
 }
