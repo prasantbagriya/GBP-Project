@@ -318,3 +318,15 @@ Route::middleware('auth')->prefix('api/chat/admin')->group(function () {
     Route::post('/widget/settings', [ChatFlowController::class, 'updateWidgetSettings']);
     Route::get('/analytics', [ChatFlowController::class, 'getAnalytics']);
 });
+
+\n// Google Maps local rank tracking (agency-owned client accounts).
+Route::middleware('auth')->prefix('api/maps-rank')->group(function () {
+    Route::get('/clients', [MapsRankController::class, 'clients']);
+    Route::post('/clients', [MapsRankController::class, 'storeClient']);
+    Route::get('/businesses', [MapsRankController::class, 'businesses']);
+    Route::post('/businesses', [MapsRankController::class, 'storeBusiness']);
+    Route::post('/businesses/{business}/keywords', [MapsRankController::class, 'storeKeyword']);
+    Route::post('/businesses/{business}/scans', [MapsRankController::class, 'storeScan']);
+    Route::get('/businesses/{business}/scans', [MapsRankController::class, 'scans']);
+    Route::get('/scans/{scan}', [MapsRankController::class, 'showScan']);
+});
