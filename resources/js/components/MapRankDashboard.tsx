@@ -131,6 +131,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   // Add Keywords Modal State
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [geocodingGps, setGeocodingGps] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [mapsUrlInput, setMapsUrlInput] = useState('');
   const [form, setForm] = useState({
@@ -324,6 +325,35 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     }
   };
 
+  const geocodeProfileCoordinates = async (businessName: string, address?: string) => {
+    const query = [businessName, address].filter(Boolean).join(', ').trim();
+    if (!query) return;
+
+    setGeocodingGps(true);
+    try {
+      const tryQueries = address ? [`${businessName}, ${address}`, address, businessName] : [businessName];
+      for (const q of tryQueries) {
+        const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=1`);
+        if (!res.ok) continue;
+        const data = await res.json();
+        const coords = data?.features?.[0]?.geometry?.coordinates;
+        if (Array.isArray(coords) && coords.length >= 2) {
+          const [lng, lat] = coords;
+          setForm(prev => ({
+            ...prev,
+            center_lat: Number(lat).toFixed(6),
+            center_lng: Number(lng).toFixed(6),
+          }));
+          return;
+        }
+      }
+    } catch {
+      // Keep current coordinates if offline or geocode fails
+    } finally {
+      setGeocodingGps(false);
+    }
+  };
+
   const openAddKeywordsModal = (profile?: ProfileGroup | null) => {
     const target = profile || selectedProfile;
     const existingCampaign = target?.campaigns[0];
@@ -340,6 +370,10 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       radius_km: existingCampaign ? existingCampaign.radius_km : 5,
     });
     setShowCreateModal(true);
+
+    if (!existingCampaign && target) {
+      geocodeProfileCoordinates(target.business_name, target.address);
+    }
   };
 
   const handleParseMapsUrl = (value: string) => {
@@ -1571,6 +1605,9 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                           center_lat: existing ? String(existing.center_lat) : prev.center_lat,
                           center_lng: existing ? String(existing.center_lng) : prev.center_lng,
                         }));
+                        if (!existing) {
+                          geocodeProfileCoordinates(prof.business_name, prof.address);
+                        }
                       } else {
                         setForm(prev => ({ ...prev, location_name: '', business_name: '', place_id: '' }));
                       }
@@ -1625,9 +1662,32 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="font-bold text-slate-700">Center GPS Coordinates *</label>
+                <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
+                  <label className="font-bold text-slate-700 flex items-center gap-1.5">
+                    <span>Center GPS Coordinates *</span>
+                    {geocodingGps && (
+                      <span className="text-[10px] font-semibold text-indigo-600 flex items-center gap-1">
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        Detecting...
+                      </span>
+                    )}
+                  </label>
                   <div className="flex items-center gap-1 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const prof = profiles.find(
+                          p =>
+                            (p.location_name && p.location_name === form.location_name) ||
+                            p.business_name === form.business_name
+                        );
+                        geocodeProfileCoordinates(form.business_name, prof?.address);
+                      }}
+                      disabled={geocodingGps || !form.business_name}
+                      className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Auto-Detect GPS
+                    </button>
                     {CITY_PRESETS.map(city => (
                       <button
                         key={city.label}
