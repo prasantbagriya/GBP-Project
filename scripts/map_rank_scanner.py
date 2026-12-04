@@ -43,17 +43,21 @@ def launch_browser(playwright_instance):
     launch_args = [
         "--disable-blink-features=AutomationControlled",
         "--no-sandbox",
+        "--disable-setuid-sandbox",
         "--disable-dev-shm-usage",
+        "--disable-gpu",
     ]
+    last_error = ""
     for channel in ("chrome", "msedge", None):
         try:
             kwargs: Dict[str, Any] = {"headless": True, "args": launch_args}
             if channel:
                 kwargs["channel"] = channel
             return playwright_instance.chromium.launch(**kwargs)
-        except Exception:
+        except Exception as exc:
+            last_error = str(exc)
             continue
-    raise RuntimeError("Unable to launch Chromium/Chrome/Edge via Playwright.")
+    raise RuntimeError(f"Unable to launch Chromium/Chrome/Edge via Playwright: {last_error}")
 
 
 def extract_results_from_page(page) -> List[Dict[str, Any]]:
