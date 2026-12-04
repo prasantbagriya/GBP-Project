@@ -299,6 +299,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const [aiLang, setAiLang] = useState<'hinglish' | 'english'>('hinglish');
   const [loadingAiPlan, setLoadingAiPlan] = useState(false);
   const [showAiPrompt, setShowAiPrompt] = useState(false);
+  const [selectedBoostKeywordUuid, setSelectedBoostKeywordUuid] = useState<string | null>(null);
+  const [copiedToolkitKey, setCopiedToolkitKey] = useState<string | null>(null);
   const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
   const [mapZoomOffset, setMapZoomOffset] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<'pin' | 'leaders'>('pin');
@@ -1939,54 +1941,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     </div>
                   </div>
                 )}
-
-                <div className="space-y-2">
-                  <p className="text-xs font-semibold text-slate-700">Tracked Keywords Performance</p>
-                  {analysisData.audit.keyword_performance.length === 0 ? (
-                    <p className="text-xs text-slate-600 py-3">No tracked keywords for this profile yet.</p>
-                  ) : (
-                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                      <table className="w-full data-table">
-                        <thead>
-                          <tr>
-                            <th>Keyword</th>
-                            <th>Avg Rank</th>
-                            <th>Top 3 %</th>
-                            <th>SoLV</th>
-                            <th>Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {analysisData.audit.keyword_performance.map(row => (
-                            <tr key={row.uuid}>
-                              <td className="font-semibold text-slate-900">{row.keyword}</td>
-                              <td className="tabular-nums font-medium">{row.avg_rank !== null ? `#${row.avg_rank}` : '—'}</td>
-                              <td className="tabular-nums font-medium">{row.top3_pct !== null ? `${row.top3_pct}%` : '—'}</td>
-                              <td className="tabular-nums font-bold text-indigo-700">
-                                {row.solv_score !== null ? `${row.solv_score}%` : '—'}
-                              </td>
-                              <td>
-                                <span
-                                  className={`px-2 py-0.5 rounded text-xs font-semibold uppercase ${
-                                    row.status === 'dominant'
-                                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                      : row.status === 'growth'
-                                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                      : row.status === 'critical'
-                                      ? 'bg-rose-50 text-rose-800 border border-rose-200'
-                                      : 'bg-slate-100 text-slate-700'
-                                  }`}
-                                >
-                                  {row.status}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
               </motion.div>
 
               <motion.div variants={staggerItem} className="xl:col-span-5 card p-4 sm:p-5 space-y-4">
@@ -2214,6 +2168,197 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   </div>
                 ))}
               </div>
+            </motion.div>
+
+            {/* LAST SECTION: Tracked Keywords Performance & Location Optimization Toolkit */}
+            <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Tracked Keywords Performance & Location Actions</h3>
+                  <p className="text-xs text-slate-600">
+                    Click <strong>Work on Keyword</strong> on any keyword to get ready-to-use GBP Posts, Review Prompts & local ranking actions.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openAddKeywordsModal(selectedProfile)}
+                  className="h-8 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Keyword</span>
+                </button>
+              </div>
+
+              {analysisData.audit.keyword_performance.length === 0 ? (
+                <p className="text-xs text-slate-600 py-4 text-center">No tracked keywords for this profile yet.</p>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full data-table">
+                    <thead>
+                      <tr>
+                        <th>Keyword</th>
+                        <th>Grid</th>
+                        <th>Avg Rank</th>
+                        <th>Top 3 %</th>
+                        <th>SoLV</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {analysisData.audit.keyword_performance.map(row => {
+                        const isExpanded = selectedBoostKeywordUuid === row.uuid;
+                        return (
+                          <tr key={row.uuid} className={isExpanded ? 'bg-indigo-50/50' : ''}>
+                            <td className="font-bold text-slate-900">{row.keyword}</td>
+                            <td className="tabular-nums text-slate-700">{row.grid_size}×{row.grid_size} ({row.radius_km}km)</td>
+                            <td className="tabular-nums font-semibold">{row.avg_rank !== null ? `#${row.avg_rank}` : '—'}</td>
+                            <td className="tabular-nums font-medium">{row.top3_pct !== null ? `${row.top3_pct}%` : '—'}</td>
+                            <td className="tabular-nums font-bold text-indigo-700">
+                              {row.solv_score !== null ? `${row.solv_score}%` : '—'}
+                            </td>
+                            <td>
+                              <span
+                                className={`px-2 py-0.5 rounded text-xs font-semibold uppercase ${
+                                  row.status === 'dominant'
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : row.status === 'growth'
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    : row.status === 'critical'
+                                    ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {row.status}
+                              </span>
+                            </td>
+                            <td>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedBoostKeywordUuid(isExpanded ? null : row.uuid)}
+                                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                                    isExpanded
+                                      ? 'bg-indigo-600 text-white'
+                                      : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
+                                  }`}
+                                >
+                                  {isExpanded ? 'Hide Plan' : 'Work on Keyword'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const camp = profileCampaigns.find(c => c.uuid === row.uuid);
+                                    if (camp) handleSelectCampaign(camp);
+                                    setViewMode('geogrid');
+                                  }}
+                                  className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold cursor-pointer"
+                                >
+                                  View Map
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRunScan(row.uuid)}
+                                  disabled={!!scanningUuid}
+                                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {scanningUuid === row.uuid ? 'Scanning...' : 'Scan'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Keyword + Location Optimization Toolkit */}
+              {selectedBoostKeywordUuid && (() => {
+                const kwRow = analysisData.audit.keyword_performance.find(k => k.uuid === selectedBoostKeywordUuid);
+                if (!kwRow) return null;
+                const bizName = selectedProfile?.business_name || 'Our Business';
+                const addr = selectedProfile?.address || 'Sikar, Rajasthan';
+                const weakDirs = analysisData.audit.zone_analysis
+                  .filter(z => z.direction !== 'Center' && z.avg_rank !== null && z.avg_rank > 3)
+                  .sort((a, b) => (b.avg_rank ?? 0) - (a.avg_rank ?? 0))
+                  .slice(0, 2)
+                  .map(z => `${z.direction} (Avg #${z.avg_rank})`);
+
+                const gbpPostDraft = `Looking for ${kwRow.keyword}? Visit ${bizName} at ${addr}. Experience proven results, expert guidance, and dedicated support. Call or get directions on Google Maps today!`;
+                const reviewPrompt = `If you had a great experience at ${bizName}, please mention "${kwRow.keyword}" and our location (${addr.split(',')[0]}) in your Google review — it helps local families find us!`;
+
+                const copyBlock = (key: string, txt: string) => {
+                  navigator.clipboard?.writeText(txt);
+                  setCopiedToolkitKey(key);
+                  setTimeout(() => setCopiedToolkitKey(null), 1800);
+                };
+
+                return (
+                  <div className="p-4 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3 text-xs">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <p className="text-sm font-bold text-indigo-950">
+                          Location Action Toolkit: "{kwRow.keyword}"
+                        </p>
+                        <p className="text-slate-700 mt-0.5">
+                          Current Avg Rank: <strong>{kwRow.avg_rank ? `#${kwRow.avg_rank}` : 'Unscanned'}</strong> · SoLV: <strong>{kwRow.solv_score ?? 0}%</strong>
+                          {weakDirs.length > 0 ? ` · Priority Weak Zones: ${weakDirs.join(', ')}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBoostKeywordUuid(null)}
+                        className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-lg bg-white border border-indigo-200/80 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-900">1. Ready Google Post (Copy & Publish)</span>
+                          <button
+                            type="button"
+                            onClick={() => copyBlock('post', gbpPostDraft)}
+                            className="text-indigo-600 font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedToolkitKey === 'post' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedToolkitKey === 'post' ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                        <p className="text-slate-700 leading-relaxed">{gbpPostDraft}</p>
+                      </div>
+
+                      <div className="p-3 rounded-lg bg-white border border-indigo-200/80 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-900">2. Customer Review Keyword Prompt</span>
+                          <button
+                            type="button"
+                            onClick={() => copyBlock('rev', reviewPrompt)}
+                            className="text-indigo-600 font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedToolkitKey === 'rev' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedToolkitKey === 'rev' ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                        <p className="text-slate-700 leading-relaxed">{reviewPrompt}</p>
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-white border border-indigo-200/80 space-y-1">
+                      <p className="font-bold text-slate-900">3. Local Ranking Checklist for "{kwRow.keyword}"</p>
+                      <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                        <li>Add <strong>"{kwRow.keyword}"</strong> as a dedicated Service under GBP → Edit Services.</li>
+                        <li>Add a Q&A on your profile asking & answering about <strong>"{kwRow.keyword}"</strong> near {addr.split(',')[0]}.</li>
+                        <li>Upload 3–5 geo-tagged photos from your {addr.split(',')[0]} campus/location this week.</li>
+                      </ul>
+                    </div>
+                  </div>
+                );
+              })()}
             </motion.div>
               </>
             )}
