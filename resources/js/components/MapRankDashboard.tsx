@@ -28,6 +28,9 @@ import {
   ZoomOut,
   RotateCcw,
   Building2,
+  BarChart3,
+  Lightbulb,
+  Download,
 } from 'lucide-react';
 import { Location, MapRankCampaign, MapRankScan, MapRankGridPoint } from '../types';
 
@@ -145,7 +148,56 @@ interface ProfileGroup {
   place_id: string | null;
   address?: string;
   category?: string;
+  totalReviews?: number;
+  averageRating?: number;
   campaigns: MapRankCampaign[];
+}
+
+interface ProfileAnalysisResponse {
+  success: boolean;
+  profile: { business_name: string; location_name: string | null };
+  gbp_performance: {
+    connected: boolean;
+    source: string;
+    keywords: Array<{ keyword: string; impressions: number; is_threshold?: boolean }>;
+    metrics: {
+      maps_impressions: number;
+      search_impressions: number;
+      total_impressions: number;
+      website_clicks: number;
+      call_clicks: number;
+      direction_requests: number;
+    };
+    note?: string | null;
+  };
+  audit: {
+    summary: {
+      total_keywords: number;
+      scanned_keywords: number;
+      avg_rank: number | null;
+      top3_pct: number | null;
+      solv_score: number | null;
+      health_score: number;
+      own_reviews: number | null;
+      own_rating: number | null;
+    };
+    keyword_performance: Array<{
+      uuid: string;
+      keyword: string;
+      grid_size: number;
+      radius_km: number;
+      avg_rank: number | null;
+      top3_pct: number | null;
+      solv_score: number | null;
+      status: 'dominant' | 'growth' | 'critical' | 'unscanned';
+    }>;
+    zone_analysis: Array<{ direction: string; avg_rank: number | null; pins: number }>;
+    competitor_benchmark: {
+      top_leader: { title: string; top3_hits: number; reviews?: number | null; rating?: number | null } | null;
+      review_gap: number | null;
+    };
+    improvement_plan: Array<{ priority: string; title: string; detail: string; impact: string }>;
+  };
 }
 
 export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocation, locations }) => {
@@ -162,6 +214,9 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   // View & UI State
+  const [viewMode, setViewMode] = useState<'geogrid' | 'analysis'>('geogrid');
+  const [analysisData, setAnalysisData] = useState<ProfileAnalysisResponse | null>(null);
+  const [loadingAnalysis, setLoadingAnalysis] = useState(false);
   const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
   const [mapZoomOffset, setMapZoomOffset] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<'pin' | 'leaders'>('pin');
@@ -199,6 +254,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         place_id: loc.metadata?.placeId || null,
         address: loc.address,
         category: loc.primaryCategory,
+        totalReviews: (loc as any).totalReviews,
+        averageRating: (loc as any).averageRating,
         campaigns: [],
       });
     }
@@ -329,6 +386,77 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     } finally {
       setLoadingScan(false);
     }
+  };
+
+  const fetchProfileAnalysis = async (profile: ProfileGroup | null) => {
+    if (!profile) return;
+    setLoadingAnalysis(true);
+    try {
+      const params = new URLSearchParams();
+      if (profile.location_name) params.set('location_name', profile.location_name);
+      if (profile.business_name) params.set('business_name', profile.business_name);
+      if (profile.totalReviews !== undefined) params.set('total_reviews', String(profile.totalReviews));
+      if (profile.averageRating !== undefined) params.set('average_rating', String(profile.averageRating));
+
+      const res = await fetch(`/api/map-rank/profile-analysis?${params.toString()}`, {
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json();
+      if (data.success) {
+        setAnalysisData(data);
+      }
+    } catch {
+      setErrorMsg('Failed to load profile analysis.');
+    } finally {
+      setLoadingAnalysis(false);
+    }
+  };
+
+  useEffect(() => {
+    if (viewMode === 'analysis' && selectedProfile) {
+      fetchProfileAnalysis(selectedProfile);
+    }
+  }, [viewMode, selectedProfileKey]);
+
+  const handleExportAnalysisReport = () => {
+    if (!analysisData || !selectedProfile) return;
+    const { audit, gbp_performance } = analysisData;
+    const lines = [
+      `# GBP Profile Audit & Optimization Plan — ${selectedProfile.business_name}`,
+      `Generated: ${new Date().toLocaleString()}`,
+      '',
+      `## Summary`,
+      `- SEO Health Score: ${audit.summary.health_score}/100`,
+      `- Avg Grid Rank: ${audit.summary.avg_rank ? `#${audit.summary.avg_rank}` : 'N/A'}`,
+      `- Avg Local 3-Pack %: ${audit.summary.top3_pct ?? 'N/A'}%`,
+      `- Avg Share of Local Voice (SoLV): ${audit.summary.solv_score ?? 'N/A'}%`,
+      `- Reviews: ${audit.summary.own_reviews ?? 'N/A'} (Rating: ${audit.summary.own_rating ?? 'N/A'})`,
+      '',
+    ];
+    if (gbp_performance.keywords.length > 0) {
+      lines.push('## Top Search Keywords by Impressions (GBP Performance API)');
+      gbp_performance.keywords.forEach((k, i) => {
+        lines.push(`${i + 1}. ${k.keyword} — ${k.impressions.toLocaleString()} impressions`);
+      });
+      lines.push('');
+    }
+    lines.push('## Tracked Keyword Visibility');
+    audit.keyword_performance.forEach(k => {
+      lines.push(`- ${k.keyword}: Avg #${k.avg_rank ?? '—'} | Top3 ${k.top3_pct ?? '—'}% | SoLV ${k.solv_score ?? '—'}% (${k.status})`);
+    });
+    lines.push('');
+    lines.push('## Actionable Improvement Plan');
+    audit.improvement_plan.forEach(p => {
+      lines.push(`- [${p.priority}] ${p.title} (${p.impact}): ${p.detail}`);
+    });
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${selectedProfile.business_name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-seo-plan.md`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleSelectProfile = async (profile: ProfileGroup) => {
@@ -775,13 +903,35 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setViewMode('geogrid')}
+                className={`h-8 px-2.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  viewMode === 'geogrid' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <MapIcon className="w-3.5 h-3.5" />
+                <span>Geo-Grid</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('analysis')}
+                className={`h-8 px-2.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  viewMode === 'analysis' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>Profile Audit & Plan</span>
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => fetchCampaigns(true)}
+              onClick={() => (viewMode === 'analysis' ? fetchProfileAnalysis(selectedProfile) : fetchCampaigns(true))}
               className="h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingAnalysis ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
             <button
@@ -1033,7 +1183,284 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       </AnimatePresence>
 
       {/* REPORT SECTION */}
-      {loading && campaigns.length === 0 ? (
+      {viewMode === 'analysis' ? (
+        loadingAnalysis ? (
+          <motion.div variants={staggerItem} className="card p-14 text-center text-slate-400 text-xs space-y-2">
+            <RefreshCw className="w-5 h-5 animate-spin mx-auto text-indigo-500" />
+            <p>Analyzing profile keywords, impressions, and improvement opportunities...</p>
+          </motion.div>
+        ) : !analysisData ? (
+          <motion.div variants={staggerItem} className="card p-12 text-center space-y-2">
+            <BarChart3 className="w-7 h-7 text-slate-400 mx-auto" />
+            <p className="text-sm font-bold text-slate-800">Select a Profile to Analyze</p>
+          </motion.div>
+        ) : (
+          <motion.div
+            variants={staggerContainer}
+            initial="hidden"
+            animate="visible"
+            className="space-y-4"
+          >
+            {/* Analysis Action Header */}
+            <motion.div variants={staggerItem} className="card px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs">
+                <BarChart3 className="w-4 h-4 text-indigo-600" />
+                <span className="font-bold text-slate-900">{selectedProfile?.business_name}</span>
+                <span className="text-slate-300">/</span>
+                <span className="text-slate-600 font-medium">Profile Audit, Impressions & Optimization Plan</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleExportAnalysisReport}
+                className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Report (.md)</span>
+              </button>
+            </motion.div>
+
+            {/* 4 Audit KPI Cards */}
+            <motion.div variants={staggerContainer} className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <motion.div variants={staggerItem} className="card p-4">
+                <span className="text-[11px] font-medium text-slate-500">SEO Health Score</span>
+                <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                  {analysisData.audit.summary.health_score}<span className="text-sm font-normal text-slate-400">/100</span>
+                </p>
+                <div className="w-full h-1 bg-slate-100 rounded-full mt-2.5 overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-600 rounded-full"
+                    style={{ width: `${analysisData.audit.summary.health_score}%` }}
+                  />
+                </div>
+              </motion.div>
+
+              <motion.div variants={staggerItem} className="card p-4">
+                <span className="text-[11px] font-medium text-slate-500">Avg SoLV Visibility</span>
+                <p className="text-2xl font-bold text-indigo-600 mt-1 tabular-nums">
+                  {analysisData.audit.summary.solv_score !== null ? `${analysisData.audit.summary.solv_score}%` : '—'}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                  {analysisData.audit.summary.scanned_keywords} of {analysisData.audit.summary.total_keywords} keywords scanned
+                </p>
+              </motion.div>
+
+              <motion.div variants={staggerItem} className="card p-4">
+                <span className="text-[11px] font-medium text-slate-500">Competitor Review Gap</span>
+                <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                  {analysisData.audit.competitor_benchmark.review_gap !== null
+                    ? analysisData.audit.competitor_benchmark.review_gap === 0
+                      ? 'Leading'
+                      : `+${analysisData.audit.competitor_benchmark.review_gap.toLocaleString()}`
+                    : '—'}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-1 truncate">
+                  {analysisData.audit.competitor_benchmark.top_leader
+                    ? `vs ${analysisData.audit.competitor_benchmark.top_leader.title}`
+                    : 'Run a scan to benchmark'}
+                </p>
+              </motion.div>
+
+              <motion.div variants={staggerItem} className="card p-4">
+                <span className="text-[11px] font-medium text-slate-500">30-Day GBP Impressions</span>
+                <p className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">
+                  {analysisData.gbp_performance.connected
+                    ? analysisData.gbp_performance.metrics.total_impressions.toLocaleString()
+                    : 'Geo-Grid'}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-1 truncate">
+                  {analysisData.gbp_performance.connected
+                    ? `${analysisData.gbp_performance.metrics.call_clicks} calls · ${analysisData.gbp_performance.metrics.direction_requests} directions`
+                    : 'Connect GBP OAuth for live impressions'}
+                </p>
+              </motion.div>
+            </motion.div>
+
+            {/* Middle Split: Impressions & Keyword Matrix (7/12) + Weak Zones & Competitor Gap (5/12) */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+              <motion.div variants={staggerItem} className="xl:col-span-7 card p-4 sm:p-5 space-y-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Keyword Impressions & Visibility</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Which keywords bring impressions and where rankings need improvement.
+                  </p>
+                </div>
+
+                {analysisData.gbp_performance.keywords.length > 0 ? (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Top Google Search Keywords by Impressions (Last 3 Months)
+                    </p>
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                      {analysisData.gbp_performance.keywords.map((kw, idx) => {
+                        const maxImp = analysisData.gbp_performance.keywords[0]?.impressions || 1;
+                        const pct = Math.max(6, Math.round((kw.impressions / maxImp) * 100));
+                        return (
+                          <div key={kw.keyword} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-1">
+                            <div className="flex items-center justify-between text-xs gap-2">
+                              <span className="font-semibold text-slate-800 truncate">
+                                {idx + 1}. {kw.keyword}
+                              </span>
+                              <span className="font-bold text-indigo-700 tabular-nums shrink-0">
+                                {kw.impressions.toLocaleString()}{kw.is_threshold ? '+' : ''} imp
+                              </span>
+                            </div>
+                            <div className="w-full h-1 bg-slate-200 rounded-full overflow-hidden">
+                              <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                    {analysisData.gbp_performance.note || 'GBP Search Keyword Impressions require an active Google Business OAuth session. Tracked Geo-Grid keyword performance is shown below.'}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Tracked Keywords Visibility Audit
+                  </p>
+                  {analysisData.audit.keyword_performance.length === 0 ? (
+                    <p className="text-xs text-slate-400 italic py-4">No tracked keywords for this profile yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full data-table">
+                        <thead>
+                          <tr>
+                            <th>Keyword</th>
+                            <th>Avg Rank</th>
+                            <th>Top 3 %</th>
+                            <th>SoLV</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {analysisData.audit.keyword_performance.map(row => (
+                            <tr key={row.uuid}>
+                              <td className="font-semibold text-slate-900">{row.keyword}</td>
+                              <td className="tabular-nums">{row.avg_rank !== null ? `#${row.avg_rank}` : '—'}</td>
+                              <td className="tabular-nums">{row.top3_pct !== null ? `${row.top3_pct}%` : '—'}</td>
+                              <td className="tabular-nums font-semibold text-indigo-600">
+                                {row.solv_score !== null ? `${row.solv_score}%` : '—'}
+                              </td>
+                              <td>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                                    row.status === 'dominant'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : row.status === 'growth'
+                                      ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                      : row.status === 'critical'
+                                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                      : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  {row.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+
+              <motion.div variants={staggerItem} className="xl:col-span-5 card p-4 sm:p-5 space-y-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Geographic Zone Weakness</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Average rank by compass direction across your scanned grid.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  {analysisData.audit.zone_analysis.map(z => {
+                    const scoreWidth = z.avg_rank !== null ? Math.max(8, Math.round(((22 - Math.min(21, z.avg_rank)) / 21) * 100)) : 0;
+                    const barColor =
+                      z.avg_rank === null
+                        ? 'bg-slate-300'
+                        : z.avg_rank <= 3
+                        ? 'bg-emerald-600'
+                        : z.avg_rank <= 10
+                        ? 'bg-amber-400'
+                        : 'bg-rose-600';
+                    return (
+                      <div key={z.direction} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-700">{z.direction}</span>
+                          <span className="tabular-nums font-bold text-slate-900">
+                            {z.avg_rank !== null ? `Avg #${z.avg_rank}` : 'No data'}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div className={`h-full rounded-full ${barColor}`} style={{ width: `${scoreWidth}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {analysisData.audit.competitor_benchmark.top_leader && (
+                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      #1 Area Competitor Benchmark
+                    </p>
+                    <p className="text-xs font-bold text-slate-900">
+                      {analysisData.audit.competitor_benchmark.top_leader.title}
+                    </p>
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 tabular-nums">
+                      <span>
+                        Competitor Reviews: <strong>{analysisData.audit.competitor_benchmark.top_leader.reviews?.toLocaleString() ?? 'N/A'}</strong>
+                      </span>
+                      <span>
+                        Your Reviews: <strong>{analysisData.audit.summary.own_reviews?.toLocaleString() ?? 'N/A'}</strong>
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </motion.div>
+            </div>
+
+            {/* Actionable Improvement Plan */}
+            <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-3">
+              <div className="flex items-center gap-2">
+                <Lightbulb className="w-4 h-4 text-amber-500" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Recommended Optimization Plan</h3>
+                  <p className="text-[11px] text-slate-500">Prioritized actions based on your Geo-Grid rankings, weak zones, and competitor gap.</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {analysisData.audit.improvement_plan.map((item, idx) => (
+                  <div key={idx} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          item.priority === 'P1'
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                            : item.priority === 'P2'
+                            ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                            : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                        }`}
+                      >
+                        {item.priority}
+                      </span>
+                      <span className="text-[10px] font-semibold text-emerald-700">{item.impact}</span>
+                    </div>
+                    <p className="text-xs font-bold text-slate-900">{item.title}</p>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">{item.detail}</p>
+                  </div>
+                ))}
+              </div>
+            </motion.div>
+          </motion.div>
+        )
+      ) : loading && campaigns.length === 0 ? (
         <motion.div variants={staggerItem} className="card p-14 text-center text-slate-400 text-xs space-y-2">
           <RefreshCw className="w-5 h-5 animate-spin mx-auto text-indigo-500" />
           <p>Loading rank reports...</p>

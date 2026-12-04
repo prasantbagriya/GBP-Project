@@ -330,4 +330,5 @@ Route::middleware('auth')->prefix('api/map-rank')->group(function () {
     Route::post('/campaigns/{uuid}/scan', [MapRankController::class, 'scan']);
     Route::get('/campaigns/{uuid}/scans', [MapRankController::class, 'scans']);
     Route::get('/scans/{uuid}', [MapRankController::class, 'showScan']);
+    Route::get('/profile-analysis', [MapRankController::class, 'profileAnalysis']);
 });

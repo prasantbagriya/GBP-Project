@@ -7,9 +7,12 @@ use App\Models\MapRankCampaign;
 use App\Models\MapRankScan;
 use App\Models\User;
 use App\Services\MapRankScannerService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Http;
 
 class MapRankController extends Controller
 {
@@ -190,5 +193,430 @@ class MapRankController extends Controller
             'success' => true,
             'scan' => $scan,
         ]);
+    }
+
+    /**
+     * Analyze a GBP profile: keyword impressions (GBP Performance API when connected),
+     * geo-grid visibility, directional weak zones, competitor review gap, and improvement plan.
+     */
+    public function profileAnalysis(Request $request): JsonResponse
+    {
+        $locationName = trim((string) $request->query('location_name', ''));
+        $businessName = trim((string) $request->query('business_name', ''));
+        $knownReviews = $request->query('total_reviews') !== null ? (int) $request->query('total_reviews') : null;
+        $knownRating = $request->query('average_rating') !== null ? (float) $request->query('average_rating') : null;
+
+        if ($locationName === '' && $businessName === '') {
+            return response()->json([
+                'success' => false,
+                'error' => 'Either location_name or business_name is required.',
+            ], 422);
+        }
+
+        $campaigns = MapRankCampaign::query()
+            ->with([
+                'scans' => fn ($q) => $q->where('status', 'completed')->latest('id')->limit(1),
+                'scans.gridPoints',
+            ])
+            ->get()
+            ->filter(function (MapRankCampaign $c) use ($locationName, $businessName): bool {
+                if ($locationName !== '' && $c->location_name === $locationName) {
+                    return true;
+                }
+
+                return $businessName !== '' && mb_strtolower(trim($c->business_name)) === mb_strtolower($businessName);
+            })
+            ->values();
+
+        $gbpPerformance = $this->fetchGbpPerformanceInsights($locationName);
+        $geoAudit = $this->buildGeoGridProfileAudit($campaigns, $businessName, $knownReviews, $knownRating, $gbpPerformance);
+
+        return response()->json([
+            'success' => true,
+            'profile' => [
+                'business_name' => $businessName !== '' ? $businessName : ($campaigns->first()?->business_name ?? ''),
+                'location_name' => $locationName !== '' ? $locationName : null,
+            ],
+            'gbp_performance' => $gbpPerformance,
+            'audit' => $geoAudit,
+        ]);
+    }
+
+    /**
+     * Fetch Search Keyword Impressions & Daily Metrics from Google Business Profile Performance API.
+     *
+     * @return array<string, mixed>
+     */
+    protected function fetchGbpPerformanceInsights(string $locationName): array
+    {
+        $result = [
+            'connected' => false,
+            'source' => 'none',
+            'keywords' => [],
+            'metrics' => [
+                'maps_impressions' => 0,
+                'search_impressions' => 0,
+                'total_impressions' => 0,
+                'website_clicks' => 0,
+                'call_clicks' => 0,
+                'direction_requests' => 0,
+            ],
+            'note' => null,
+        ];
+
+        if ($locationName === '' || ! preg_match('/locations\/(\d+)/', $locationName, $m)) {
+            $result['note'] = 'Link a verified Google Business Profile location to pull live Search Keyword Impressions.';
+
+            return $result;
+        }
+
+        $locationId = $m[1];
+
+        try {
+            /** @var GoogleBusinessController $gbpController */
+            $gbpController = app(GoogleBusinessController::class);
+            $accessToken = $gbpController->resolveAccessToken();
+
+            if (! $accessToken) {
+                $result['note'] = 'Google Business OAuth is not active on this session. Showing Geo-Grid & Competitor analysis.';
+
+                return $result;
+            }
+
+            $end = Carbon::now()->subMonthNoOverflow();
+            $start = (clone $end)->subMonthsNoOverflow(2);
+
+            $kwResponse = Http::withToken($accessToken)
+                ->timeout(6)
+                ->get("https://businessprofileperformance.googleapis.com/v1/locations/{$locationId}/searchkeywords/impressions/monthly", [
+                    'monthlyRange.startMonth.year' => $start->year,
+                    'monthlyRange.startMonth.month' => $start->month,
+                    'monthlyRange.endMonth.year' => $end->year,
+                    'monthlyRange.endMonth.month' => $end->month,
+                    'pageSize' => 25,
+                ]);
+
+            $keywords = [];
+            if ($kwResponse->successful()) {
+                $result['connected'] = true;
+                $result['source'] = 'gbp_performance_api';
+                foreach ($kwResponse->json('searchKeywordsCounts', []) as $row) {
+                    $kw = (string) ($row['searchKeyword'] ?? '');
+                    if ($kw === '') {
+                        continue;
+                    }
+                    $val = $row['insightsValue']['value'] ?? null;
+                    $threshold = $row['insightsValue']['threshold'] ?? null;
+                    $impressions = $val !== null ? (int) $val : ($threshold !== null ? (int) $threshold : 0);
+                    $keywords[] = [
+                        'keyword' => $kw,
+                        'impressions' => $impressions,
+                        'is_threshold' => $val === null && $threshold !== null,
+                    ];
+                }
+                usort($keywords, fn (array $a, array $b): int => $b['impressions'] <=> $a['impressions']);
+                $result['keywords'] = array_slice($keywords, 0, 15);
+            } else {
+                $result['note'] = 'GBP Performance API did not return keyword impressions for this location yet. Showing Geo-Grid & Competitor audit.';
+            }
+
+            $endDate = Carbon::now()->subDays(2);
+            $startDate = (clone $endDate)->subDays(29);
+
+            $metricsResponse = Http::withToken($accessToken)
+                ->timeout(6)
+                ->get("https://businessprofileperformance.googleapis.com/v1/locations/{$locationId}:fetchMultiDailyMetricsTimeSeries", [
+                    'dailyMetrics' => [
+                        'BUSINESS_IMPRESSIONS_DESKTOP_MAPS',
+                        'BUSINESS_IMPRESSIONS_MOBILE_MAPS',
+                        'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH',
+                        'BUSINESS_IMPRESSIONS_MOBILE_SEARCH',
+                        'WEBSITE_CLICKS',
+                        'CALL_CLICKS',
+                        'BUSINESS_DIRECTION_REQUESTS',
+                    ],
+                    'dailyRange.startDate.year' => $startDate->year,
+                    'dailyRange.startDate.month' => $startDate->month,
+                    'dailyRange.startDate.day' => $startDate->day,
+                    'dailyRange.endDate.year' => $endDate->year,
+                    'dailyRange.endDate.month' => $endDate->month,
+                    'dailyRange.endDate.day' => $endDate->day,
+                ]);
+
+            if ($metricsResponse->successful()) {
+                $result['connected'] = true;
+                $result['source'] = 'gbp_performance_api';
+                $sums = [
+                    'BUSINESS_IMPRESSIONS_DESKTOP_MAPS' => 0,
+                    'BUSINESS_IMPRESSIONS_MOBILE_MAPS' => 0,
+                    'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH' => 0,
+                    'BUSINESS_IMPRESSIONS_MOBILE_SEARCH' => 0,
+                    'WEBSITE_CLICKS' => 0,
+                    'CALL_CLICKS' => 0,
+                    'BUSINESS_DIRECTION_REQUESTS' => 0,
+                ];
+
+                foreach ($metricsResponse->json('multiDailyMetricTimeSeries', []) as $series) {
+                    foreach ($series['dailyMetricTimeSeries'] ?? [] as $item) {
+                        $metricName = $item['dailyMetric'] ?? '';
+                        if (! array_key_exists($metricName, $sums)) {
+                            continue;
+                        }
+                        foreach ($item['timeSeries']['datedValues'] ?? [] as $dv) {
+                            $sums[$metricName] += (int) ($dv['value'] ?? 0);
+                        }
+                    }
+                }
+
+                $mapsImp = $sums['BUSINESS_IMPRESSIONS_DESKTOP_MAPS'] + $sums['BUSINESS_IMPRESSIONS_MOBILE_MAPS'];
+                $searchImp = $sums['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH'] + $sums['BUSINESS_IMPRESSIONS_MOBILE_SEARCH'];
+
+                $result['metrics'] = [
+                    'maps_impressions' => $mapsImp,
+                    'search_impressions' => $searchImp,
+                    'total_impressions' => $mapsImp + $searchImp,
+                    'website_clicks' => $sums['WEBSITE_CLICKS'],
+                    'call_clicks' => $sums['CALL_CLICKS'],
+                    'direction_requests' => $sums['BUSINESS_DIRECTION_REQUESTS'],
+                ];
+            }
+        } catch (\Throwable $e) {
+            $result['note'] = 'Unable to reach GBP Performance API right now. Showing Geo-Grid & Competitor audit.';
+        }
+
+        return $result;
+    }
+
+    /**
+     * Build comprehensive Geo-Grid visibility, directional weakness, competitor gap, and improvement plan.
+     *
+     * @param  Collection<int, MapRankCampaign>  $campaigns
+     * @param  array<string, mixed>  $gbpPerformance
+     * @return array<string, mixed>
+     */
+    protected function buildGeoGridProfileAudit($campaigns, string $businessName, ?int $knownReviews, ?float $knownRating, array $gbpPerformance): array
+    {
+        $keywordRows = [];
+        $zoneBuckets = [
+            'Center' => [],
+            'North' => [],
+            'South' => [],
+            'East' => [],
+            'West' => [],
+        ];
+
+        $ownReviews = $knownReviews;
+        $ownRating = $knownRating;
+        $topCompetitors = [];
+
+        foreach ($campaigns as $campaign) {
+            /** @var MapRankScan|null $latestScan */
+            $latestScan = $campaign->scans->first();
+            $solv = $latestScan?->solv_score !== null ? (float) $latestScan->solv_score : null;
+            $avgRank = $latestScan?->avg_rank !== null ? (float) $latestScan->avg_rank : null;
+            $top3Pct = $latestScan?->top3_pct !== null ? (float) $latestScan->top3_pct : null;
+
+            $status = 'unscanned';
+            if ($solv !== null) {
+                if ($solv >= 70) {
+                    $status = 'dominant';
+                } elseif ($solv >= 35) {
+                    $status = 'growth';
+                } else {
+                    $status = 'critical';
+                }
+            }
+
+            $keywordRows[] = [
+                'uuid' => $campaign->uuid,
+                'keyword' => $campaign->keyword,
+                'grid_size' => $campaign->grid_size,
+                'radius_km' => $campaign->radius_km,
+                'avg_rank' => $avgRank,
+                'top3_pct' => $top3Pct,
+                'solv_score' => $solv,
+                'status' => $status,
+                'last_scanned_at' => $campaign->last_scanned_at,
+            ];
+
+            if (! $latestScan || $latestScan->gridPoints->isEmpty()) {
+                continue;
+            }
+
+            $mid = (int) floor($latestScan->grid_size / 2);
+            foreach ($latestScan->gridPoints as $pt) {
+                $effectiveRank = $pt->rank ?? 21;
+
+                if ($pt->row_idx === $mid && $pt->col_idx === $mid) {
+                    $zoneBuckets['Center'][] = $effectiveRank;
+                }
+                if ($pt->row_idx < $mid) {
+                    $zoneBuckets['North'][] = $effectiveRank;
+                } elseif ($pt->row_idx > $mid) {
+                    $zoneBuckets['South'][] = $effectiveRank;
+                }
+                if ($pt->col_idx > $mid) {
+                    $zoneBuckets['East'][] = $effectiveRank;
+                } elseif ($pt->col_idx < $mid) {
+                    $zoneBuckets['West'][] = $effectiveRank;
+                }
+
+                if ($pt->matched_reviews && (! $ownReviews || $pt->matched_reviews > $ownReviews)) {
+                    $ownReviews = $pt->matched_reviews;
+                }
+                if ($pt->matched_rating && (! $ownRating || $pt->matched_rating > $ownRating)) {
+                    $ownRating = $pt->matched_rating;
+                }
+
+                foreach ($pt->competitors ?? [] as $comp) {
+                    $title = trim((string) ($comp['title'] ?? ''));
+                    if ($title === '') {
+                        continue;
+                    }
+                    $key = mb_strtolower($title);
+                    if ($businessName !== '' && str_contains($key, mb_strtolower(explode(' ', $businessName)[0]))) {
+                        continue;
+                    }
+                    if (! isset($topCompetitors[$key])) {
+                        $topCompetitors[$key] = [
+                            'title' => $title,
+                            'top3_hits' => 0,
+                            'reviews' => $comp['reviews'] ?? null,
+                            'rating' => $comp['rating'] ?? null,
+                        ];
+                    }
+                    if (($comp['rank'] ?? 99) <= 3) {
+                        $topCompetitors[$key]['top3_hits']++;
+                    }
+                    if (! empty($comp['reviews']) && (! $topCompetitors[$key]['reviews'] || $comp['reviews'] > $topCompetitors[$key]['reviews'])) {
+                        $topCompetitors[$key]['reviews'] = $comp['reviews'];
+                    }
+                    if (! empty($comp['rating']) && ! $topCompetitors[$key]['rating']) {
+                        $topCompetitors[$key]['rating'] = $comp['rating'];
+                    }
+                }
+            }
+        }
+
+        usort($keywordRows, function (array $a, array $b): int {
+            return ($b['solv_score'] ?? -1) <=> ($a['solv_score'] ?? -1);
+        });
+
+        $scannedRows = array_filter($keywordRows, fn (array $r): bool => $r['avg_rank'] !== null);
+        $overallAvgRank = count($scannedRows) > 0
+            ? round(array_sum(array_column($scannedRows, 'avg_rank')) / count($scannedRows), 2)
+            : null;
+        $overallTop3Pct = count($scannedRows) > 0
+            ? round(array_sum(array_column($scannedRows, 'top3_pct')) / count($scannedRows), 1)
+            : null;
+        $overallSolv = count($scannedRows) > 0
+            ? round(array_sum(array_column($scannedRows, 'solv_score')) / count($scannedRows), 1)
+            : null;
+
+        $zones = [];
+        $weakestZone = null;
+        $weakestRank = 0.0;
+        foreach ($zoneBuckets as $dir => $ranks) {
+            $avg = count($ranks) > 0 ? round(array_sum($ranks) / count($ranks), 2) : null;
+            $zones[] = [
+                'direction' => $dir,
+                'avg_rank' => $avg,
+                'pins' => count($ranks),
+            ];
+            if ($avg !== null && $dir !== 'Center' && $avg > $weakestRank) {
+                $weakestRank = $avg;
+                $weakestZone = $dir;
+            }
+        }
+
+        uasort($topCompetitors, fn (array $a, array $b): int => $b['top3_hits'] <=> $a['top3_hits']);
+        $topLeader = count($topCompetitors) > 0 ? reset($topCompetitors) : null;
+        $reviewGap = ($topLeader && ! empty($topLeader['reviews']) && $ownReviews !== null)
+            ? max(0, (int) $topLeader['reviews'] - $ownReviews)
+            : null;
+
+        // Compute Health Score (0-100)
+        $healthScore = 0;
+        if ($overallSolv !== null) {
+            $healthScore = (int) min(100, round(($overallSolv * 0.6) + (($overallTop3Pct ?? 0) * 0.25) + (($ownRating ?? 4.0) / 5 * 15)));
+        } elseif ($ownRating !== null) {
+            $healthScore = (int) min(100, round(($ownRating / 5) * 40));
+        }
+
+        // Dynamic Prioritized Improvement Plan
+        $plan = [];
+
+        $criticalKeywords = array_values(array_filter($keywordRows, fn (array $r): bool => $r['status'] === 'critical' || $r['status'] === 'growth'));
+        if (count($criticalKeywords) > 0) {
+            $names = implode(', ', array_map(fn (array $r): string => "\"{$r['keyword']}\"", array_slice($criticalKeywords, 0, 3)));
+            $plan[] = [
+                'priority' => 'P1',
+                'title' => 'Boost Low-Visibility Keywords into Local 3-Pack',
+                'detail' => "Focus GBP Services, Business Description, and weekly Google Posts on {$names} where Top-3 coverage is below 70%.",
+                'impact' => 'High Maps Impressions Lift',
+            ];
+        }
+
+        if ($reviewGap !== null && $reviewGap > 0 && $topLeader) {
+            $plan[] = [
+                'priority' => 'P1',
+                'title' => "Close {$reviewGap}-Review Authority Gap vs {$topLeader['title']}",
+                'detail' => "Top competitor has {$topLeader['reviews']} reviews vs your {$ownReviews}. Target 15-20 new keyword-rich student/patient reviews per week.",
+                'impact' => '+15% to +30% SoLV Gain',
+            ];
+        } elseif ($ownReviews !== null && $ownReviews < 500) {
+            $plan[] = [
+                'priority' => 'P1',
+                'title' => 'Increase Review Velocity & Keyword Mentions',
+                'detail' => "Current profile has {$ownReviews} reviews. Encourage customers to mention your target service + city name in their reviews.",
+                'impact' => 'Stronger Prominence Signal',
+            ];
+        }
+
+        if ($weakestZone !== null && $weakestRank > 3.5) {
+            $plan[] = [
+                'priority' => 'P2',
+                'title' => "Strengthen {$weakestZone} Zone Coverage (Avg #{$weakestRank})",
+                'detail' => "Your ranking drops in the {$weakestZone} direction of your radius. Publish area-specific GBP updates, geo-tagged campus photos, and local citations.",
+                'impact' => 'Wider Geo-Grid Reach',
+            ];
+        }
+
+        if (! empty($gbpPerformance['keywords'])) {
+            $topImpKw = $gbpPerformance['keywords'][0]['keyword'];
+            $plan[] = [
+                'priority' => 'P2',
+                'title' => "Double Down on Top Impression Keyword: \"{$topImpKw}\"",
+                'detail' => 'Add this exact high-impression query into GBP Q&A, review replies, and service descriptions to maximize click-throughs.',
+                'impact' => 'Higher Calls & Directions',
+            ];
+        }
+
+        $plan[] = [
+            'priority' => 'P3',
+            'title' => 'Maintain 100% Review Reply & Weekly GBP Post Cadence',
+            'detail' => 'Reply to every new review within 24 hours with natural service keywords and post 2 GBP updates + fresh photos weekly.',
+            'impact' => 'Sustained Top-3 Stability',
+        ];
+
+        return [
+            'summary' => [
+                'total_keywords' => $campaigns->count(),
+                'scanned_keywords' => count($scannedRows),
+                'avg_rank' => $overallAvgRank,
+                'top3_pct' => $overallTop3Pct,
+                'solv_score' => $overallSolv,
+                'health_score' => $healthScore,
+                'own_reviews' => $ownReviews,
+                'own_rating' => $ownRating,
+            ],
+            'keyword_performance' => $keywordRows,
+            'zone_analysis' => $zones,
+            'competitor_benchmark' => [
+                'top_leader' => $topLeader,
+                'review_gap' => $reviewGap,
+            ],
+            'improvement_plan' => $plan,
+        ];
     }
 }

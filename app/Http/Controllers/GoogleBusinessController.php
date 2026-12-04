@@ -312,6 +312,14 @@ class GoogleBusinessController extends Controller
     }
 
     /**
+     * Public wrapper to resolve a valid Google OAuth access token for internal services/controllers.
+     */
+    public function resolveAccessToken(): ?string
+    {
+        return $this->getValidAccessToken();
+    }
+
+    /**
      * Get a valid Google access token, automatically refreshing using refresh_token if expired.
      */
     protected function getValidAccessToken(): ?string
