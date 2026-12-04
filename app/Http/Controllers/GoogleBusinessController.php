@@ -1418,9 +1418,26 @@ class GoogleBusinessController extends Controller
         } catch (\Throwable $e) {
         }
 
+        $pickRichestCache = function () use ($locKey, $v4Name, $locIdHash): ?array {
+            $candidates = array_filter([
+                $this->getServerData($locKey),
+                $v4Name ? $this->getServerData('gbp_reviews_'.md5($v4Name)) : null,
+                $this->getServerData('gbp_reviews_'.$locIdHash),
+            ], fn ($c) => is_array($c) && ! empty($c['reviews']));
+
+            $best = null;
+            foreach ($candidates as $cand) {
+                if ($best === null || count($cand['reviews']) > count($best['reviews'])) {
+                    $best = $cand;
+                }
+            }
+
+            return $best;
+        };
+
         // Serve cached reviews immediately (<50ms) unless user explicitly requests refresh
         if (! $forceRefresh) {
-            $cached = $this->getServerData($locKey) ?? ($v4Name ? $this->getServerData('gbp_reviews_'.md5($v4Name)) : null) ?? $this->getServerData('gbp_reviews_'.$locIdHash);
+            $cached = $pickRichestCache();
             if (is_array($cached) && ! empty($cached['reviews'])) {
                 $cachedReviews = $cached['reviews'];
                 usort($cachedReviews, function ($a, $b) {
@@ -1447,12 +1464,15 @@ class GoogleBusinessController extends Controller
                     $cachedAvg = round($sum / count($cachedReviews), 1);
                 }
 
+                $cachedTotal = (int) ($cached['totalReviewCount'] ?? ($reportTotal ?? count($cachedReviews)));
+                $needsMoreSync = ! empty($cached['nextPageToken']) || ($cachedTotal > 5 && count($cachedReviews) < ($cachedTotal - 5));
+
                 return response()->json([
                     'reviews' => $cachedReviews,
                     'averageRating' => $cachedAvg ?? 5.0,
-                    'totalReviewCount' => $cached['totalReviewCount'] ?? ($reportTotal ?? count($cachedReviews)),
+                    'totalReviewCount' => $cachedTotal,
                     'syncedReviewCount' => count($cachedReviews),
-                    'hasMorePages' => ! empty($cached['nextPageToken']),
+                    'hasMorePages' => $needsMoreSync,
                     'todayReviewsCount' => $finalToday,
                     'cached' => true,
                     'allTime' => true,
@@ -1461,14 +1481,14 @@ class GoogleBusinessController extends Controller
         }
 
         try {
-            $cached = $this->getServerData($locKey) ?? ($v4Name ? $this->getServerData('gbp_reviews_'.md5($v4Name)) : null);
+            $cached = $pickRichestCache();
             $existingReviews = (is_array($cached) && ! empty($cached['reviews'])) ? $cached['reviews'] : [];
 
             $allRawReviews = [];
             $pageToken = ($continueSync && is_array($cached) && ! empty($cached['nextPageToken'])) ? $cached['nextPageToken'] : null;
             $googleTotalCount = null;
             $googleAvgRating = null;
-            $maxPages = empty($existingReviews) ? 20 : ($continueSync ? 15 : 8);
+            $maxPages = empty($existingReviews) ? 20 : ($continueSync ? 25 : 8);
             $loopStart = microtime(true);
             $page = 0;
 
@@ -1547,6 +1567,7 @@ class GoogleBusinessController extends Controller
             if (! empty($v4Name)) {
                 $this->saveServerData('gbp_reviews_'.md5($v4Name), $cachePayload);
             }
+            $this->saveServerData('gbp_reviews_'.$locIdHash, $cachePayload);
 
             // Auto-reply to new incoming unreplied reviews if enabled for this specific profile
             try {

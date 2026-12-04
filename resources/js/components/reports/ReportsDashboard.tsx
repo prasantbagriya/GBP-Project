@@ -865,7 +865,7 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({
             <div className="lg:col-span-5">
               <StarDistributionDonut
                 ratingsCount={ratingsCount}
-                totalReviews={computedMetrics.totalReviews}
+                totalReviews={timeframe === 'all' ? (computedMetrics.totalReviews || filteredReviews.length) : filteredReviews.length}
                 avgRating={computedMetrics.avgRating}
                 selectedStarFilter={selectedStarFilter}
                 onSelectStarFilter={setSelectedStarFilter}
@@ -976,7 +976,7 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <StarDistributionDonut
               ratingsCount={ratingsCount}
-              totalReviews={computedMetrics.totalReviews}
+              totalReviews={timeframe === 'all' ? (computedMetrics.totalReviews || filteredReviews.length) : filteredReviews.length}
               avgRating={computedMetrics.avgRating}
               selectedStarFilter={selectedStarFilter}
               onSelectStarFilter={setSelectedStarFilter}
