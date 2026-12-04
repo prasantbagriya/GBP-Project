@@ -525,13 +525,12 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         const ty = centerTileY + dy;
         if (ty < 0 || ty > maxTileIndex) continue;
         const wrappedX = ((tx % (maxTileIndex + 1)) + (maxTileIndex + 1)) % (maxTileIndex + 1);
-        const sub = ['a', 'b', 'c', 'd'][Math.abs(tx + ty) % 4];
         tiles.push({
           tx,
           ty,
           leftOffset: tx * TILE_SIZE - centerX,
           topOffset: ty * TILE_SIZE - centerY,
-          url: `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${wrappedX}/${ty}.png`,
+          url: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${wrappedX}`,
         });
       }
     }
@@ -1060,7 +1059,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
                   {/* Attribution */}
                   <div className="absolute bottom-2 right-2 z-20 bg-white/80 backdrop-blur-xs px-2 py-0.5 rounded text-[9px] text-slate-500">
-                    © OpenStreetMap · © CARTO
+                    © Esri · World Street Map
                   </div>
                 </div>
               ) : (
