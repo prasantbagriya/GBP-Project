@@ -43,6 +43,29 @@ const CITY_PRESETS = [
   { label: 'Mumbai', lat: 19.0760, lng: 72.8777 },
 ];
 
+const PROFILE_COORDINATE_PRESETS: Array<{ match: string; lat: number; lng: number }> = [
+  { match: 'prince hospital', lat: 27.591019, lng: 75.171683 },
+  { match: 'prince nda academy', lat: 27.605356, lng: 75.103899 },
+  { match: 'pcp sikar', lat: 27.623354, lng: 75.164282 },
+  { match: 'floreto world school', lat: 27.605277, lng: 75.105416 },
+  { match: 'prince college sikar', lat: 27.605356, lng: 75.103899 },
+  { match: 'prince academy of higher education', lat: 27.605356, lng: 75.103899 },
+  { match: 'palwas road campus', lat: 27.606005, lng: 75.104826 },
+  { match: 'prince defence academy', lat: 27.603604, lng: 75.095292 },
+  { match: 'prince sainik school', lat: 27.604500, lng: 75.101200 },
+  { match: 'piprali road campus', lat: 27.628075, lng: 75.179248 },
+  { match: 'prince lotus valley', lat: 27.606005, lng: 75.104826 },
+  { match: 'pcp jaipur', lat: 26.915458, lng: 75.818982 },
+  { match: 'prince medical college', lat: 27.605800, lng: 75.106500 },
+];
+
+function getPresetCoordsForBusiness(businessName?: string): { lat: number; lng: number } | null {
+  if (!businessName) return null;
+  const lower = businessName.toLowerCase();
+  const found = PROFILE_COORDINATE_PRESETS.find(p => lower.includes(p.match));
+  return found ? { lat: found.lat, lng: found.lng } : null;
+}
+
 const TILE_SIZE = 256;
 
 function lngToPixelX(lng: number, zoom: number): number {
@@ -357,6 +380,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const openAddKeywordsModal = (profile?: ProfileGroup | null) => {
     const target = profile || selectedProfile;
     const existingCampaign = target?.campaigns[0];
+    const presetCoords = getPresetCoordsForBusiness(target?.business_name);
     setModalError(null);
     setMapsUrlInput('');
     setForm({
@@ -364,14 +388,22 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       business_name: target?.business_name || '',
       place_id: target?.place_id || '',
       keywordsText: '',
-      center_lat: existingCampaign ? String(existingCampaign.center_lat) : '27.6094',
-      center_lng: existingCampaign ? String(existingCampaign.center_lng) : '75.1398',
+      center_lat: existingCampaign
+        ? String(existingCampaign.center_lat)
+        : presetCoords
+        ? String(presetCoords.lat)
+        : '27.6094',
+      center_lng: existingCampaign
+        ? String(existingCampaign.center_lng)
+        : presetCoords
+        ? String(presetCoords.lng)
+        : '75.1398',
       grid_size: existingCampaign ? existingCampaign.grid_size : 3,
       radius_km: existingCampaign ? existingCampaign.radius_km : 5,
     });
     setShowCreateModal(true);
 
-    if (!existingCampaign && target) {
+    if (!existingCampaign && !presetCoords && target) {
       geocodeProfileCoordinates(target.business_name, target.address);
     }
   };
@@ -1597,15 +1629,24 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                       const prof = profiles.find(p => p.profileKey === e.target.value);
                       if (prof) {
                         const existing = prof.campaigns[0];
+                        const presetCoords = getPresetCoordsForBusiness(prof.business_name);
                         setForm(prev => ({
                           ...prev,
                           location_name: prof.location_name || '',
                           business_name: prof.business_name,
                           place_id: prof.place_id || '',
-                          center_lat: existing ? String(existing.center_lat) : prev.center_lat,
-                          center_lng: existing ? String(existing.center_lng) : prev.center_lng,
+                          center_lat: existing
+                            ? String(existing.center_lat)
+                            : presetCoords
+                            ? String(presetCoords.lat)
+                            : prev.center_lat,
+                          center_lng: existing
+                            ? String(existing.center_lng)
+                            : presetCoords
+                            ? String(presetCoords.lng)
+                            : prev.center_lng,
                         }));
-                        if (!existing) {
+                        if (!existing && !presetCoords) {
                           geocodeProfileCoordinates(prof.business_name, prof.address);
                         }
                       } else {
