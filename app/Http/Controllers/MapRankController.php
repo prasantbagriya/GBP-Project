@@ -400,12 +400,12 @@ class MapRankController extends Controller
 
                 $kwPageToken = $kwResponse->json('nextPageToken');
                 $kwPage++;
-            } while (! empty($kwPageToken) && $kwPage < 10);
+            } while (! empty($kwPageToken) && $kwPage < 50);
 
             if (! empty($keywords)) {
                 usort($keywords, fn (array $a, array $b): int => $b['impressions'] <=> $a['impressions']);
                 $result['total_keywords_count'] = count($keywords);
-                $result['keywords'] = array_slice($keywords, 0, 250);
+                $result['keywords'] = $keywords;
             }
 
             $dailyMetrics = [
@@ -971,7 +971,7 @@ class MapRankController extends Controller
             'analyzed_reviews' => $countedTotal,
             'average_rating' => $cachedAvg,
             'star_distribution' => $distribution,
-            'top_mentions' => array_slice($topMentions, 0, 25),
+            'top_mentions' => $topMentions,
         ];
     }
 }
