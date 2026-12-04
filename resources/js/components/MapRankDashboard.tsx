@@ -391,6 +391,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const fetchProfileAnalysis = async (profile: ProfileGroup | null) => {
     if (!profile) return;
     setLoadingAnalysis(true);
+    setErrorMsg(null);
     try {
       const params = new URLSearchParams();
       if (profile.location_name) params.set('location_name', profile.location_name);
@@ -401,9 +402,11 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       const res = await fetch(`/api/map-rank/profile-analysis?${params.toString()}`, {
         headers: { Accept: 'application/json' },
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
         setAnalysisData(data);
+      } else {
+        setErrorMsg(data?.error || data?.message || `Profile analysis failed (HTTP ${res.status}).`);
       }
     } catch {
       setErrorMsg('Failed to load profile analysis.');
@@ -416,7 +419,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     if (viewMode === 'analysis' && selectedProfile) {
       fetchProfileAnalysis(selectedProfile);
     }
-  }, [viewMode, selectedProfileKey]);
+  }, [viewMode, selectedProfile?.profileKey]);
 
   const handleExportAnalysisReport = () => {
     if (!analysisData || !selectedProfile) return;
@@ -1190,9 +1193,21 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
             <p>Analyzing profile keywords, impressions, and improvement opportunities...</p>
           </motion.div>
         ) : !analysisData ? (
-          <motion.div variants={staggerItem} className="card p-12 text-center space-y-2">
+          <motion.div variants={staggerItem} className="card p-12 text-center space-y-3">
             <BarChart3 className="w-7 h-7 text-slate-400 mx-auto" />
-            <p className="text-sm font-bold text-slate-800">Select a Profile to Analyze</p>
+            <p className="text-sm font-bold text-slate-800">
+              {selectedProfile ? `Analyze ${selectedProfile.business_name}` : 'Select a Profile to Analyze'}
+            </p>
+            {selectedProfile && (
+              <button
+                type="button"
+                onClick={() => fetchProfileAnalysis(selectedProfile)}
+                className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Run Profile Analysis</span>
+              </button>
+            )}
           </motion.div>
         ) : (
           <motion.div

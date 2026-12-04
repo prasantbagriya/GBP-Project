@@ -185,4 +185,30 @@ class MapRankTrackingTest extends TestCase
         $this->assertSame('completed', $scan->fresh()->status);
         $this->assertEquals(1.0, $scan->fresh()->avg_rank);
     }
+
+    public function test_profile_analysis_returns_audit_and_improvement_plan(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $this->actingAs($admin);
+
+        MapRankCampaign::create([
+            'user_id' => $admin->id,
+            'location_name' => 'accounts/112012291859037839600/locations/10293847561029384703',
+            'business_name' => 'PCP Sikar (Prime Branch)',
+            'keyword' => 'best jee coaching in sikar',
+            'center_lat' => 27.623354,
+            'center_lng' => 75.164282,
+            'grid_size' => 3,
+            'radius_km' => 5.0,
+        ]);
+
+        $this->getJson('/api/map-rank/profile-analysis?business_name=PCP+Sikar+(Prime+Branch)&location_name=accounts/112012291859037839600/locations/10293847561029384703')
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('audit.summary.total_keywords', 1)
+            ->assertJsonStructure([
+                'audit' => ['summary', 'keyword_performance', 'zone_analysis', 'competitor_benchmark', 'improvement_plan'],
+                'gbp_performance' => ['connected', 'keywords', 'metrics'],
+            ]);
+    }
 }
