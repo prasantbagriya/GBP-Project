@@ -204,9 +204,11 @@ class MapRankController extends Controller
         $locationName = trim((string) $request->query('location_name', ''));
         $businessName = trim((string) $request->query('business_name', ''));
         $period = (string) $request->query('period', '6m');
-        if (! in_array($period, ['30d', '90d', '6m'], true)) {
+        if (! in_array($period, ['30d', '90d', '6m', 'custom'], true)) {
             $period = '6m';
         }
+        $customStart = $request->query('start_date') ? (string) $request->query('start_date') : null;
+        $customEnd = $request->query('end_date') ? (string) $request->query('end_date') : null;
         $knownReviews = $request->query('total_reviews') !== null ? (int) $request->query('total_reviews') : null;
         $knownRating = $request->query('average_rating') !== null ? (float) $request->query('average_rating') : null;
 
@@ -232,7 +234,7 @@ class MapRankController extends Controller
             })
             ->values();
 
-        $gbpPerformance = $this->fetchGbpPerformanceInsights($locationName, $period);
+        $gbpPerformance = $this->fetchGbpPerformanceInsights($locationName, $period, $customStart, $customEnd);
         $geoAudit = $this->buildGeoGridProfileAudit($campaigns, $businessName, $knownReviews, $knownRating, $gbpPerformance);
 
         return response()->json([
@@ -251,16 +253,35 @@ class MapRankController extends Controller
      *
      * @return array<string, mixed>
      */
-    protected function fetchGbpPerformanceInsights(string $locationName, string $period = '6m'): array
+    protected function fetchGbpPerformanceInsights(string $locationName, string $period = '6m', ?string $customStart = null, ?string $customEnd = null): array
     {
-        $endDate = Carbon::now()->subDays(2);
-        $daysBack = match ($period) {
-            '30d' => 29,
-            '90d' => 89,
-            default => 179,
-        };
-        $startDate = (clone $endDate)->subDays($daysBack);
-        $periodLabel = $startDate->format('M Y').' – '.$endDate->format('M Y');
+        $maxEnd = Carbon::now()->subDays(2);
+        if ($period === 'custom' && $customStart && $customEnd) {
+            try {
+                $startDate = Carbon::parse($customStart)->startOfDay();
+                $endDate = Carbon::parse($customEnd)->startOfDay();
+                if ($endDate->gt($maxEnd)) {
+                    $endDate = clone $maxEnd;
+                }
+                if ($startDate->gt($endDate)) {
+                    $startDate = (clone $endDate)->subDays(29);
+                }
+                $periodLabel = $startDate->format('d M Y').' – '.$endDate->format('d M Y');
+            } catch (\Throwable $e) {
+                $endDate = clone $maxEnd;
+                $startDate = (clone $endDate)->subDays(179);
+                $periodLabel = $startDate->format('M Y').' – '.$endDate->format('M Y');
+            }
+        } else {
+            $endDate = clone $maxEnd;
+            $daysBack = match ($period) {
+                '30d' => 29,
+                '90d' => 89,
+                default => 179,
+            };
+            $startDate = (clone $endDate)->subDays($daysBack);
+            $periodLabel = $startDate->format('M Y').' – '.$endDate->format('M Y');
+        }
 
         $result = [
             'connected' => false,
@@ -310,13 +331,25 @@ class MapRankController extends Controller
                 return $result;
             }
 
-            $monthsBack = match ($period) {
-                '30d' => 0,
-                '90d' => 2,
-                default => 5,
-            };
-            $end = Carbon::now()->subMonthNoOverflow();
-            $start = (clone $end)->subMonthsNoOverflow($monthsBack);
+            if ($period === 'custom') {
+                $maxMonth = Carbon::now()->subMonthNoOverflow();
+                $end = (clone $endDate)->startOfMonth();
+                if ($end->gt($maxMonth)) {
+                    $end = clone $maxMonth;
+                }
+                $start = (clone $startDate)->startOfMonth();
+                if ($start->gt($end)) {
+                    $start = clone $end;
+                }
+            } else {
+                $monthsBack = match ($period) {
+                    '30d' => 0,
+                    '90d' => 2,
+                    default => 5,
+                };
+                $end = Carbon::now()->subMonthNoOverflow();
+                $start = (clone $end)->subMonthsNoOverflow($monthsBack);
+            }
 
             $kwResponse = Http::withToken($accessToken)
                 ->timeout(8)

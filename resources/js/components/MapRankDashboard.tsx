@@ -230,7 +230,13 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   // Simple View State
   const [viewMode, setViewMode] = useState<'geogrid' | 'analysis'>('geogrid');
-  const [perfPeriod, setPerfPeriod] = useState<'30d' | '90d' | '6m'>('6m');
+  const [perfPeriod, setPerfPeriod] = useState<'30d' | '90d' | '6m' | 'custom'>('6m');
+  const [customStartDate, setCustomStartDate] = useState(() => {
+    const d = new Date();
+    d.setMonth(d.getMonth() - 1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customEndDate, setCustomEndDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [analysisData, setAnalysisData] = useState<ProfileAnalysisResponse | null>(null);
   const [loadingAnalysis, setLoadingAnalysis] = useState(false);
   const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
@@ -406,7 +412,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     }
   };
 
-  const fetchProfileAnalysis = async (profile: ProfileGroup | null, periodOverride?: '30d' | '90d' | '6m') => {
+  const fetchProfileAnalysis = async (profile: ProfileGroup | null, periodOverride?: '30d' | '90d' | '6m' | 'custom') => {
     if (!profile) return;
     const activePeriod = periodOverride || perfPeriod;
     setLoadingAnalysis(true);
@@ -418,6 +424,10 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       if (profile.totalReviews !== undefined) params.set('total_reviews', String(profile.totalReviews));
       if (profile.averageRating !== undefined) params.set('average_rating', String(profile.averageRating));
       params.set('period', activePeriod);
+      if (activePeriod === 'custom') {
+        params.set('start_date', customStartDate);
+        params.set('end_date', customEndDate);
+      }
 
       const res = await fetch(`/api/map-rank/profile-analysis?${params.toString()}`, {
         headers: { Accept: 'application/json' },
@@ -436,7 +446,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   };
 
   useEffect(() => {
-    if (viewMode === 'analysis' && selectedProfile) {
+    if (viewMode === 'analysis' && selectedProfile && perfPeriod !== 'custom') {
       fetchProfileAnalysis(selectedProfile, perfPeriod);
     }
   }, [viewMode, selectedProfile?.profileKey, perfPeriod]);
@@ -1243,6 +1253,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                       { id: '30d', label: '30 Days' },
                       { id: '90d', label: '3 Months' },
                       { id: '6m', label: '6 Months' },
+                      { id: 'custom', label: 'Custom' },
                     ] as const).map(opt => (
                       <button
                         key={opt.id}
@@ -1267,6 +1278,37 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   </span>
                 </div>
               </div>
+
+              {perfPeriod === 'custom' && (
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    <label className="font-semibold text-slate-700">From:</label>
+                    <input
+                      type="date"
+                      value={customStartDate}
+                      onChange={e => setCustomStartDate(e.target.value)}
+                      className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-medium"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="font-semibold text-slate-700">To:</label>
+                    <input
+                      type="date"
+                      value={customEndDate}
+                      onChange={e => setCustomEndDate(e.target.value)}
+                      className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-900 font-medium"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fetchProfileAnalysis(selectedProfile, 'custom')}
+                    disabled={loadingAnalysis}
+                    className="h-8 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Apply Custom Range
+                  </button>
+                </div>
+              )}
 
               {!analysisData.gbp_performance.connected ? (
                 <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
