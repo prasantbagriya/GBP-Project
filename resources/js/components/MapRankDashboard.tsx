@@ -20,6 +20,13 @@ import {
   Copy,
   Check,
   Navigation,
+  Map as MapIcon,
+  LayoutGrid,
+  Users,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  ChevronDown,
 } from 'lucide-react';
 import { Location, MapRankCampaign, MapRankScan, MapRankGridPoint } from '../types';
 
@@ -35,6 +42,63 @@ const CITY_PRESETS = [
   { label: 'Mumbai', lat: 19.0760, lng: 72.8777 },
 ];
 
+// Web Mercator projection helpers for placing exact GPS pins on real map tiles
+const TILE_SIZE = 256;
+
+function lngToPixelX(lng: number, zoom: number): number {
+  return ((lng + 180) / 360) * TILE_SIZE * Math.pow(2, zoom);
+}
+
+function latToPixelY(lat: number, zoom: number): number {
+  const sin = Math.sin((lat * Math.PI) / 180);
+  const clamped = Math.min(Math.max(sin, -0.9999), 0.9999);
+  const y = 0.5 - Math.log((1 + clamped) / (1 - clamped)) / (4 * Math.PI);
+  return y * TILE_SIZE * Math.pow(2, zoom);
+}
+
+function computeAutoZoom(points: MapRankGridPoint[], centerLat: number, radiusKm: number): number {
+  if (points.length >= 2) {
+    const lats = points.map(p => p.lat);
+    const lngs = points.map(p => p.lng);
+    const minLat = Math.min(...lats);
+    const maxLat = Math.max(...lats);
+    const minLng = Math.min(...lngs);
+    const maxLng = Math.max(...lngs);
+
+    for (let z = 16; z >= 9; z--) {
+      const dx = Math.abs(lngToPixelX(maxLng, z) - lngToPixelX(minLng, z));
+      const dy = Math.abs(latToPixelY(minLat, z) - latToPixelY(maxLat, z));
+      if (dx <= 380 && dy <= 320) {
+        return z;
+      }
+    }
+    return 10;
+  }
+
+  // Fallback estimate from radiusKm
+  const metersAcross = Math.max(radiusKm, 1) * 2000;
+  const latRad = (centerLat * Math.PI) / 180;
+  for (let z = 16; z >= 9; z--) {
+    const metersPerPx = (156543.03392 * Math.cos(latRad)) / Math.pow(2, z);
+    if (metersAcross / metersPerPx <= 340) {
+      return z;
+    }
+  }
+  return 12;
+}
+
+interface MarketLeaderRow {
+  key: string;
+  title: string;
+  appearances: number;
+  top3Count: number;
+  avgRank: number;
+  bestRank: number;
+  rating?: number | null;
+  reviews?: number | null;
+  isOwn: boolean;
+}
+
 export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocation, locations }) => {
   const [campaigns, setCampaigns] = useState<MapRankCampaign[]>([]);
   const [selectedCampaignUuid, setSelectedCampaignUuid] = useState<string | null>(null);
@@ -47,6 +111,11 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
+  // View & UI State
+  const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
+  const [mapZoomOffset, setMapZoomOffset] = useState(0);
+  const [inspectorTab, setInspectorTab] = useState<'pin' | 'leaders'>('pin');
+  const [showCampaignMenu, setShowCampaignMenu] = useState(false);
   const [campaignFilter, setCampaignFilter] = useState('');
   const [confirmDeleteUuid, setConfirmDeleteUuid] = useState<string | null>(null);
   const [copiedCoords, setCopiedCoords] = useState(false);
@@ -125,6 +194,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       const data = await res.json();
       if (data.success && data.scan) {
         setActiveScan(data.scan);
+        setMapZoomOffset(0);
         const pts: MapRankGridPoint[] = data.scan.grid_points || [];
         const centerIdx = Math.floor(pts.length / 2);
         setSelectedPoint(pts[centerIdx] || pts[0] || null);
@@ -153,8 +223,10 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   const handleSelectCampaign = async (campaign: MapRankCampaign) => {
     setSelectedCampaignUuid(campaign.uuid);
+    setShowCampaignMenu(false);
     setConfirmDeleteUuid(null);
     setErrorMsg(null);
+    setMapZoomOffset(0);
     if (campaign.scans && campaign.scans.length > 0) {
       const preferredScan = campaign.scans.find(s => s.status === 'completed') || campaign.scans[0];
       await loadScanDetails(preferredScan.uuid);
@@ -166,7 +238,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   const handleParseMapsUrl = (value: string) => {
     setMapsUrlInput(value);
-    // Match @lat,lng in Google Maps URLs or plain "lat, lng"
     const atMatch = value.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
     const plainMatch = value.match(/^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/);
     const match = atMatch || plainMatch;
@@ -244,10 +315,9 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         setCampaigns(prev => prev.map(c => (c.uuid === campaignUuid ? data.campaign : c)));
       }
 
-      // If queued on live server for the local PC Playwright worker, poll until completed
       if (data.queued_for_worker && data.scan?.uuid) {
         setActiveScan(data.scan);
-        setStatusBanner('Scan queued! Your local PC Playwright worker is scanning Google Maps and syncing results to the live server...');
+        setStatusBanner('Scan queued! Your local PC Playwright worker is scanning Google Maps and syncing live results...');
         const scanUuid = data.scan.uuid;
         let finished = false;
 
@@ -334,6 +404,88 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     setTimeout(() => setCopiedCoords(false), 1800);
   };
 
+  const isOwnBusiness = (title: string) => {
+    if (!selectedCampaign) return false;
+    const t = title.toLowerCase();
+    const matched = selectedPoint?.matched_title?.toLowerCase();
+    if (matched && t === matched) return true;
+    const targetWords = selectedCampaign.business_name.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+    return targetWords.length > 0 && targetWords.every(w => t.includes(w));
+  };
+
+  // Aggregated Market Leaders across all grid points in the active scan
+  const marketLeaders = useMemo<MarketLeaderRow[]>(() => {
+    const pts = activeScan?.grid_points || [];
+    if (pts.length === 0) return [];
+
+    const map = new Map<
+      string,
+      {
+        title: string;
+        appearances: number;
+        top3Count: number;
+        rankSum: number;
+        bestRank: number;
+        rating?: number | null;
+        reviews?: number | null;
+        isOwn: boolean;
+      }
+    >();
+
+    for (const pt of pts) {
+      const seenInPin = new Set<string>();
+      for (const comp of pt.competitors || []) {
+        const key = comp.title.trim().toLowerCase();
+        if (!key || seenInPin.has(key)) continue;
+        seenInPin.add(key);
+
+        const existing = map.get(key);
+        const own = isOwnBusiness(comp.title);
+        if (!existing) {
+          map.set(key, {
+            title: comp.title,
+            appearances: 1,
+            top3Count: comp.rank <= 3 ? 1 : 0,
+            rankSum: comp.rank,
+            bestRank: comp.rank,
+            rating: comp.rating ?? null,
+            reviews: comp.reviews ?? null,
+            isOwn: own,
+          });
+        } else {
+          existing.appearances += 1;
+          if (comp.rank <= 3) existing.top3Count += 1;
+          existing.rankSum += comp.rank;
+          existing.bestRank = Math.min(existing.bestRank, comp.rank);
+          if (comp.rating && !existing.rating) existing.rating = comp.rating;
+          if (comp.reviews && (!existing.reviews || comp.reviews > existing.reviews)) {
+            existing.reviews = comp.reviews;
+          }
+          if (own) existing.isOwn = true;
+        }
+      }
+    }
+
+    return Array.from(map.entries())
+      .map(([key, item]) => ({
+        key,
+        title: item.title,
+        appearances: item.appearances,
+        top3Count: item.top3Count,
+        avgRank: Number((item.rankSum / item.appearances).toFixed(1)),
+        bestRank: item.bestRank,
+        rating: item.rating,
+        reviews: item.reviews,
+        isOwn: item.isOwn,
+      }))
+      .sort((a, b) => {
+        if (b.top3Count !== a.top3Count) return b.top3Count - a.top3Count;
+        if (b.appearances !== a.appearances) return b.appearances - a.appearances;
+        return a.avgRank - b.avgRank;
+      })
+      .slice(0, 15);
+  }, [activeScan, selectedCampaign]);
+
   const getRankBadgeStyle = (rank: number | null) => {
     if (rank === null) {
       return 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700';
@@ -347,65 +499,258 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     return 'bg-orange-500 text-white border-orange-600 hover:bg-orange-600';
   };
 
-  const getPinSizeClass = (gridSize: number) => {
+  const getMatrixPinSize = (gridSize: number) => {
     if (gridSize <= 3) return 'w-14 h-14 sm:w-16 sm:h-16 text-base sm:text-lg';
     if (gridSize <= 5) return 'w-11 h-11 sm:w-12 sm:h-12 text-xs sm:text-sm';
-    return 'w-8 h-8 sm:w-10 sm:h-10 text-[11px] sm:text-xs';
+    return 'w-8 h-8 sm:w-9 sm:h-9 text-[11px] sm:text-xs';
   };
 
-  const isOwnBusiness = (title: string) => {
-    if (!selectedCampaign) return false;
-    const t = title.toLowerCase();
-    const matched = selectedPoint?.matched_title?.toLowerCase();
-    if (matched && t === matched) return true;
-    const targetWords = selectedCampaign.business_name.toLowerCase().split(/\s+/).filter(w => w.length > 2);
-    return targetWords.length > 0 && targetWords.every(w => t.includes(w));
-  };
+  // Compute Street Map tiles & pin coordinates
+  const streetMapData = useMemo(() => {
+    if (!selectedCampaign) return null;
+    const pts = activeScan?.grid_points || [];
+    const baseZoom = computeAutoZoom(pts, selectedCampaign.center_lat, selectedCampaign.radius_km);
+    const zoom = Math.min(17, Math.max(8, baseZoom + mapZoomOffset));
+
+    const centerX = lngToPixelX(selectedCampaign.center_lng, zoom);
+    const centerY = latToPixelY(selectedCampaign.center_lat, zoom);
+    const centerTileX = Math.floor(centerX / TILE_SIZE);
+    const centerTileY = Math.floor(centerY / TILE_SIZE);
+    const maxTileIndex = Math.pow(2, zoom) - 1;
+
+    const tiles: Array<{ tx: number; ty: number; leftOffset: number; topOffset: number; url: string }> = [];
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const tx = centerTileX + dx;
+        const ty = centerTileY + dy;
+        if (ty < 0 || ty > maxTileIndex) continue;
+        const wrappedX = ((tx % (maxTileIndex + 1)) + (maxTileIndex + 1)) % (maxTileIndex + 1);
+        const sub = ['a', 'b', 'c', 'd'][Math.abs(tx + ty) % 4];
+        tiles.push({
+          tx,
+          ty,
+          leftOffset: tx * TILE_SIZE - centerX,
+          topOffset: ty * TILE_SIZE - centerY,
+          url: `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${wrappedX}/${ty}.png`,
+        });
+      }
+    }
+
+    return { zoom, centerX, centerY, tiles };
+  }, [selectedCampaign, activeScan, mapZoomOffset]);
 
   const centerCoordIndex = activeScan ? Math.floor(activeScan.grid_size / 2) : -1;
 
   return (
     <div className="space-y-5">
-      {/* Header Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-start sm:items-center gap-3.5">
-          <div className="w-11 h-11 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
-            <MapPin className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">MapRank Pro — Local Grid Rank Tracker</h2>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                Playwright Geo-Grid
-              </span>
+      {/* Top Hero & Campaign Switcher Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-linear-to-br from-rose-500 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+              <MapPin className="w-5 h-5" />
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Track real Google Maps rankings across N×N GPS coordinates, Share of Local Voice (SoLV), and pin-level competitors.
-            </p>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900">MapRank Pro</h2>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Live Geo-Grid Intelligence
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Real Google Maps rankings plotted on street-level GPS coordinates with Share of Local Voice (SoLV).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => fetchCampaigns(true)}
+              className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setModalError(null);
+                setShowCreateModal(true);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Campaign</span>
+            </button>
+            {selectedCampaign && (
+              <button
+                type="button"
+                onClick={() => handleRunScan(selectedCampaign.uuid)}
+                disabled={!!scanningUuid}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {scanningUuid === selectedCampaign.uuid ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Scanning...</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Run Live Scan</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => fetchCampaigns(true)}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setModalError(null);
-              setShowCreateModal(true);
-            }}
-            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>New Rank Campaign</span>
-          </button>
-        </div>
+        {/* Horizontal Campaign Selector Strip */}
+        {campaigns.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setShowCampaignMenu(v => !v)}
+                className="px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 flex items-center gap-2.5 text-left cursor-pointer transition-colors max-w-full"
+              >
+                <Search className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-slate-900 truncate block max-w-[240px] sm:max-w-[340px]">
+                    {selectedCampaign ? `"${selectedCampaign.keyword}"` : 'Select Campaign'}
+                  </span>
+                  {selectedCampaign && (
+                    <span className="text-[10px] text-slate-500 block truncate">
+                      {selectedCampaign.business_name} · {selectedCampaign.grid_size}×{selectedCampaign.grid_size} ({selectedCampaign.radius_km}km)
+                    </span>
+                  )}
+                </div>
+                <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${showCampaignMenu ? 'rotate-180' : ''}`} />
+              </button>
+
+              {/* Quick Campaign Pills (up to 3 recent) */}
+              <div className="hidden xl:flex items-center gap-1.5">
+                {campaigns.slice(0, 3).map(c => {
+                  const active = c.uuid === selectedCampaignUuid;
+                  return (
+                    <button
+                      key={c.uuid}
+                      type="button"
+                      onClick={() => handleSelectCampaign(c)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer truncate max-w-[180px] ${
+                        active
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                      title={`${c.keyword} (${c.business_name})`}
+                    >
+                      {c.keyword}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Dropdown Popover for all campaigns */}
+              {showCampaignMenu && (
+                <div className="absolute left-0 top-full mt-2 w-80 sm:w-96 bg-white rounded-2xl border border-slate-200 shadow-xl z-40 overflow-hidden">
+                  <div className="p-2.5 border-b border-slate-100">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={campaignFilter}
+                        onChange={e => setCampaignFilter(e.target.value)}
+                        placeholder="Search keyword or business..."
+                        className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    {filteredCampaigns.map(c => {
+                      const isSelected = c.uuid === selectedCampaignUuid;
+                      const isConfirming = confirmDeleteUuid === c.uuid;
+                      return (
+                        <div
+                          key={c.uuid}
+                          onClick={() => handleSelectCampaign(c)}
+                          className={`p-3 cursor-pointer flex items-center justify-between gap-2 ${
+                            isSelected ? 'bg-indigo-50/80' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 truncate">{c.keyword}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {c.business_name} · {c.grid_size}×{c.grid_size} ({c.radius_km}km)
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
+                            {c.last_avg_rank !== null && c.last_avg_rank !== undefined && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                                #{c.last_avg_rank}
+                              </span>
+                            )}
+                            {isConfirming ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCampaign(c.uuid)}
+                                  className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUuid(null)}
+                                  className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] cursor-pointer"
+                                >
+                                  No
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUuid(c.uuid)}
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                                title="Delete Campaign"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {selectedCampaign && (
+              <div className="flex items-center gap-2 flex-wrap">
+                {selectedCampaign.scans && selectedCampaign.scans.length > 0 && (
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <Clock className="w-3.5 h-3.5 text-slate-400" />
+                    <select
+                      value={activeScan?.uuid || ''}
+                      onChange={e => loadScanDetails(e.target.value)}
+                      className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 font-medium text-slate-700 outline-none max-w-[220px]"
+                    >
+                      {selectedCampaign.scans.map(s => (
+                        <option key={s.uuid} value={s.uuid}>
+                          {s.completed_at
+                            ? new Date(s.completed_at).toLocaleString()
+                            : new Date(s.created_at || Date.now()).toLocaleString()}{' '}
+                          ({s.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {statusBanner && (
@@ -432,567 +777,564 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         </div>
       )}
 
-      {/* Main Layout: Left Campaigns List (4 Cols) + Right Geo-Grid Heatmap & Inspector (8 Cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT: Campaigns List */}
-        <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-slate-100 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Tracked Keywords ({campaigns.length})
-              </h3>
+      {/* Empty / Initial Loading State */}
+      {loading && campaigns.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-16 text-center text-slate-400 text-xs space-y-2 shadow-xs">
+          <RefreshCw className="w-6 h-6 animate-spin mx-auto text-indigo-500" />
+          <p>Loading MapRank Pro campaigns...</p>
+        </div>
+      ) : !selectedCampaign ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3 shadow-xs">
+          <div className="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+            <Target className="w-7 h-7" />
+          </div>
+          <div>
+            <p className="text-base font-bold text-slate-800">No Rank Campaigns Yet</p>
+            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+              Create your first keyword + GPS grid campaign to visualize Google Maps rankings on a live street map.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setModalError(null);
+              setShowCreateModal(true);
+            }}
+            className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Create First Campaign</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* KPI Strip (4 Cards) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                <span>Average Grid Rank</span>
+                <TrendingUp className="w-4 h-4 text-indigo-500" />
+              </div>
+              <p className="text-2xl font-extrabold text-slate-900 mt-1.5">
+                {activeScan?.avg_rank !== null && activeScan?.avg_rank !== undefined ? `#${activeScan.avg_rank}` : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1">Lower is stronger visibility</p>
             </div>
-            {campaigns.length > 3 && (
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={campaignFilter}
-                  onChange={e => setCampaignFilter(e.target.value)}
-                  placeholder="Filter keyword or business..."
-                  className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 outline-none focus:border-indigo-400"
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                <span>Local 3-Pack Coverage</span>
+                <Award className="w-4 h-4 text-emerald-500" />
+              </div>
+              <p className="text-2xl font-extrabold text-emerald-600 mt-1.5">
+                {activeScan?.top3_pct !== null && activeScan?.top3_pct !== undefined ? `${activeScan.top3_pct}%` : '—'}
+              </p>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 rounded-full transition-all"
+                  style={{ width: `${Math.min(100, activeScan?.top3_pct || 0)}%` }}
                 />
               </div>
-            )}
-          </div>
-
-          {loading && campaigns.length === 0 ? (
-            <div className="p-8 text-center text-slate-400 text-xs space-y-2">
-              <RefreshCw className="w-5 h-5 animate-spin mx-auto text-indigo-500" />
-              <p>Loading campaigns...</p>
             </div>
-          ) : campaigns.length === 0 ? (
-            <div className="p-8 text-center space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
-                <Target className="w-6 h-6" />
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                <span>Share of Local Voice (SoLV)</span>
+                <Target className="w-4 h-4 text-purple-500" />
               </div>
-              <div>
-                <p className="text-sm font-semibold text-slate-800">No Rank Campaigns Yet</p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Create your first keyword + geo-grid campaign to scan Google Maps rankings.
-                </p>
+              <p className="text-2xl font-extrabold text-indigo-600 mt-1.5">
+                {activeScan?.solv_score !== null && activeScan?.solv_score !== undefined ? `${activeScan.solv_score}%` : '—'}
+              </p>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                <div
+                  className="h-full bg-indigo-600 rounded-full transition-all"
+                  style={{ width: `${Math.min(100, activeScan?.solv_score || 0)}%` }}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setShowCreateModal(true);
-                }}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Create First Campaign</span>
-              </button>
             </div>
-          ) : (
-            <div className="divide-y divide-slate-100 max-h-[680px] overflow-y-auto">
-              {filteredCampaigns.map(c => {
-                const isSelected = c.uuid === selectedCampaignUuid;
-                const isScanningThis = scanningUuid === c.uuid;
-                const isConfirmingDelete = confirmDeleteUuid === c.uuid;
 
-                return (
-                  <div
-                    key={c.uuid}
-                    onClick={() => handleSelectCampaign(c)}
-                    className={`p-4 cursor-pointer transition-colors ${
-                      isSelected ? 'bg-indigo-50/70 border-l-4 border-l-indigo-600' : 'hover:bg-slate-50 border-l-4 border-l-transparent'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <Search className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                          <h4 className="text-xs font-bold text-slate-900 truncate">{c.keyword}</h4>
-                        </div>
-                        <p className="text-[11px] text-slate-500 truncate mt-0.5 pl-5">{c.business_name}</p>
-                      </div>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold shrink-0">
-                        {c.grid_size}×{c.grid_size} · {c.radius_km}km
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 mt-3 pt-2.5 border-t border-slate-100 text-center">
-                      <div>
-                        <p className="text-[10px] text-slate-400">Avg Rank</p>
-                        <p className="text-xs font-bold text-slate-900">
-                          {c.last_avg_rank !== null && c.last_avg_rank !== undefined ? `#${c.last_avg_rank}` : '—'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] text-slate-400">Top 3</p>
-                        <p className="text-xs font-bold text-emerald-600">
-                          {c.last_top3_pct !== null && c.last_top3_pct !== undefined ? `${c.last_top3_pct}%` : '—'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] text-slate-400">SoLV</p>
-                        <p className="text-xs font-bold text-indigo-600">
-                          {c.last_solv_score !== null && c.last_solv_score !== undefined ? `${c.last_solv_score}%` : '—'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 mt-3">
-                      <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        {c.last_scanned_at ? new Date(c.last_scanned_at).toLocaleDateString() : 'Never scanned'}
-                      </span>
-
-                      <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
-                        {isConfirmingDelete ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteCampaign(c.uuid)}
-                              className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
-                            >
-                              Confirm
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteUuid(null)}
-                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-semibold cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleRunScan(c.uuid)}
-                              disabled={!!scanningUuid}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                            >
-                              {isScanningThis ? (
-                                <>
-                                  <RefreshCw className="w-3 h-3 animate-spin" />
-                                  <span>Scanning...</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Play className="w-3 h-3 fill-current" />
-                                  <span>Scan</span>
-                                </>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteUuid(c.uuid)}
-                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                              title="Delete Campaign"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* RIGHT: Active Campaign + Geo-Grid Heatmap + Pin Competitor Inspector */}
-        <div className="lg:col-span-8 space-y-5">
-          {!selectedCampaign ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-500 shadow-xs">
-              <Compass className="w-10 h-10 mx-auto text-slate-300 mb-2" />
-              <p className="text-sm font-semibold text-slate-700">Select or create a campaign to view Geo-Grid Rankings</p>
-              <p className="text-xs text-slate-400 mt-1">
-                Each campaign tracks your business across an N×N GPS grid around your target city.
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                <span>Grid Coverage</span>
+                <Grid className="w-4 h-4 text-slate-500" />
+              </div>
+              <p className="text-2xl font-extrabold text-slate-900 mt-1.5">
+                {selectedCampaign.grid_size}×{selectedCampaign.grid_size} ({selectedCampaign.grid_size * selectedCampaign.grid_size})
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1">
+                {selectedCampaign.radius_km} km radius · {selectedCampaign.center_lat.toFixed(3)}, {selectedCampaign.center_lng.toFixed(3)}
               </p>
             </div>
-          ) : (
-            <>
-              {/* Active Campaign Toolbar */}
-              <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-bold text-slate-900 truncate">{selectedCampaign.business_name}</span>
-                    <span className="text-slate-300">•</span>
-                    <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-semibold">
-                      "{selectedCampaign.keyword}"
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
-                    <span className="inline-flex items-center gap-1">
-                      <Navigation className="w-3 h-3 text-slate-400" />
-                      {selectedCampaign.center_lat.toFixed(4)}, {selectedCampaign.center_lng.toFixed(4)}
-                    </span>
-                    <span>·</span>
-                    <span>{selectedCampaign.grid_size}×{selectedCampaign.grid_size} Grid ({selectedCampaign.radius_km} km radius)</span>
+          </div>
+
+          {/* Main Full-Width Split Workspace: Street Map Geo-Grid (7/12) + Intelligence Panel (5/12) */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+            {/* LEFT: Interactive Street Map & Geo-Grid */}
+            <div className="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col justify-between space-y-4">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Geo-Grid Map View</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Tap any pin on the map to inspect local rankings and competitors at that GPS point.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {selectedCampaign.scans && selectedCampaign.scans.length > 0 && (
-                    <select
-                      value={activeScan?.uuid || ''}
-                      onChange={e => loadScanDetails(e.target.value)}
-                      className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-medium text-slate-700 outline-none max-w-[200px]"
-                    >
-                      {selectedCampaign.scans.map(s => (
-                        <option key={s.uuid} value={s.uuid}>
-                          {s.completed_at ? new Date(s.completed_at).toLocaleString() : new Date(s.created_at || Date.now()).toLocaleString()} ({s.status})
-                        </option>
-                      ))}
-                    </select>
-                  )}
-
+                {/* Street Map vs Clean Matrix Toggle */}
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
                   <button
                     type="button"
-                    onClick={() => handleRunScan(selectedCampaign.uuid)}
-                    disabled={!!scanningUuid}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50 cursor-pointer transition-colors"
+                    onClick={() => setMapMode('street')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                      mapMode === 'street' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
                   >
-                    {scanningUuid === selectedCampaign.uuid ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>Scanning...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Run Live Scan</span>
-                      </>
-                    )}
+                    <MapIcon className="w-3.5 h-3.5" />
+                    <span>Street Map</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMapMode('matrix')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                      mapMode === 'matrix' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>Matrix</span>
                   </button>
                 </div>
               </div>
 
-              {/* Active Campaign KPI Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
-                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
-                    <span>Average Rank</span>
-                    <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
-                  </div>
-                  <p className="text-xl font-extrabold text-slate-900 mt-1">
-                    {activeScan?.avg_rank !== null && activeScan?.avg_rank !== undefined ? `#${activeScan.avg_rank}` : '—'}
-                  </p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">Across all grid pins</p>
+              {loadingScan ? (
+                <div className="h-[460px] flex items-center justify-center text-slate-400 text-xs gap-2 bg-slate-50 rounded-2xl border border-slate-200">
+                  <RefreshCw className="w-5 h-5 animate-spin text-indigo-500" />
+                  <span>Loading geo-grid scan...</span>
                 </div>
-
-                <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
-                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
-                    <span>Top 3 Pack %</span>
-                    <Award className="w-3.5 h-3.5 text-emerald-500" />
+              ) : activeScan && (activeScan.status === 'pending' || activeScan.status === 'running') ? (
+                <div className="h-[460px] bg-indigo-50/60 border border-indigo-200 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <RefreshCw className="w-9 h-9 text-indigo-600 animate-spin" />
+                  <div>
+                    <p className="text-sm font-bold text-indigo-950">
+                      {activeScan.status === 'pending' ? 'Queued for Local PC Playwright Worker' : 'Scanning Google Maps Grid...'}
+                    </p>
+                    <p className="text-xs text-indigo-700 mt-1 max-w-sm">
+                      Scanning {activeScan.total_points} GPS coordinates for "{selectedCampaign.keyword}" and syncing results.
+                    </p>
                   </div>
-                  <p className="text-xl font-extrabold text-emerald-600 mt-1">
-                    {activeScan?.top3_pct !== null && activeScan?.top3_pct !== undefined ? `${activeScan.top3_pct}%` : '—'}
-                  </p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">
-                    {activeScan ? `${activeScan.top3_count} of ${activeScan.total_points} pins` : 'Local 3-Pack share'}
-                  </p>
                 </div>
-
-                <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
-                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
-                    <span>Share of Voice</span>
-                    <Target className="w-3.5 h-3.5 text-purple-500" />
+              ) : activeScan && activeScan.status === 'failed' && (!activeScan.grid_points || activeScan.grid_points.length === 0) ? (
+                <div className="h-[460px] bg-rose-50/60 border border-rose-200 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <AlertCircle className="w-9 h-9 text-rose-600" />
+                  <div>
+                    <p className="text-sm font-bold text-rose-900">Last Scan Failed</p>
+                    <p className="text-xs text-rose-700 mt-1 max-w-md line-clamp-3">
+                      {activeScan.error_message || 'Scanner process encountered an error.'}
+                    </p>
                   </div>
-                  <p className="text-xl font-extrabold text-indigo-600 mt-1">
-                    {activeScan?.solv_score !== null && activeScan?.solv_score !== undefined ? `${activeScan.solv_score}%` : '—'}
-                  </p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">Weighted SoLV visibility</p>
+                  <button
+                    type="button"
+                    onClick={() => handleRunScan(selectedCampaign.uuid)}
+                    disabled={!!scanningUuid}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Retry Live Scan</span>
+                  </button>
                 </div>
-
-                <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
-                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
-                    <span>Grid Pins</span>
-                    <Grid className="w-3.5 h-3.5 text-slate-500" />
+              ) : !activeScan || !activeScan.grid_points || activeScan.grid_points.length === 0 ? (
+                <div className="h-[460px] bg-slate-50 border border-dashed border-slate-300 rounded-2xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <MapPin className="w-9 h-9 text-indigo-500" />
+                  <div>
+                    <p className="text-sm font-bold text-slate-800">Ready to Scan Google Maps</p>
+                    <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                      Click "Run Live Scan" to check "{selectedCampaign.business_name}" across {selectedCampaign.grid_size * selectedCampaign.grid_size} GPS coordinates.
+                    </p>
                   </div>
-                  <p className="text-xl font-extrabold text-slate-900 mt-1">
-                    {selectedCampaign.grid_size * selectedCampaign.grid_size} Pins
-                  </p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">{selectedCampaign.radius_km} km search radius</p>
+                  <button
+                    type="button"
+                    onClick={() => handleRunScan(selectedCampaign.uuid)}
+                    disabled={!!scanningUuid}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>{scanningUuid === selectedCampaign.uuid ? 'Scanning via Playwright...' : 'Run Live Scan'}</span>
+                  </button>
                 </div>
-              </div>
-
-              {/* Geo-Grid + Inspector Split */}
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-                {/* Geo-Grid Heatmap */}
-                <div className="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">Geo-Grid Radar</h3>
-                      <p className="text-[11px] text-slate-500">
-                        Click any numbered pin to inspect top Google Maps competitors at that GPS coordinate.
-                      </p>
-                    </div>
-                    {activeScan && (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                          activeScan.status === 'completed'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : activeScan.status === 'failed'
-                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                            : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                        }`}
-                      >
-                        {activeScan.status}
-                      </span>
-                    )}
-                  </div>
-
-                  {loadingScan ? (
-                    <div className="h-80 flex items-center justify-center text-slate-400 text-xs gap-2">
-                      <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
-                      <span>Loading geo-grid scan...</span>
-                    </div>
-                  ) : activeScan && (activeScan.status === 'pending' || activeScan.status === 'running') ? (
-                    <div className="h-80 bg-indigo-50/50 border border-indigo-200 rounded-xl flex flex-col items-center justify-center p-6 text-center space-y-3">
-                      <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin" />
-                      <div>
-                        <p className="text-sm font-bold text-indigo-950">
-                          {activeScan.status === 'pending' ? 'Queued for Local PC Playwright Worker' : 'Scanning Google Maps Grid...'}
-                        </p>
-                        <p className="text-xs text-indigo-700 mt-1 max-w-sm">
-                          Your local PC worker is checking {activeScan.total_points} GPS coordinates and syncing live rankings.
-                        </p>
-                      </div>
-                    </div>
-                  ) : activeScan && activeScan.status === 'failed' && (!activeScan.grid_points || activeScan.grid_points.length === 0) ? (
-                    <div className="h-80 bg-rose-50/60 border border-rose-200 rounded-xl flex flex-col items-center justify-center p-6 text-center space-y-3">
-                      <AlertCircle className="w-8 h-8 text-rose-600" />
-                      <div>
-                        <p className="text-sm font-bold text-rose-900">Last Scan Failed</p>
-                        <p className="text-xs text-rose-700 mt-1 max-w-md line-clamp-3">
-                          {activeScan.error_message || 'Scanner process encountered an error.'}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRunScan(selectedCampaign.uuid)}
-                        disabled={!!scanningUuid}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Retry Live Scan</span>
-                      </button>
-                    </div>
-                  ) : !activeScan || !activeScan.grid_points || activeScan.grid_points.length === 0 ? (
-                    <div className="h-80 bg-slate-50 border border-dashed border-slate-300 rounded-xl flex flex-col items-center justify-center p-6 text-center space-y-3">
-                      <MapPin className="w-8 h-8 text-indigo-500" />
-                      <div>
-                        <p className="text-sm font-bold text-slate-800">Ready to Scan Google Maps</p>
-                        <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                          Click "Run Live Scan" to check "{selectedCampaign.business_name}" across {selectedCampaign.grid_size * selectedCampaign.grid_size} GPS coordinates.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRunScan(selectedCampaign.uuid)}
-                        disabled={!!scanningUuid}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>{scanningUuid === selectedCampaign.uuid ? 'Scanning via Playwright...' : 'Run Live Scan'}</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Radar Map Surface */}
-                      <div
-                        className="bg-slate-100/90 rounded-2xl p-6 sm:p-8 border border-slate-200 relative overflow-hidden"
+              ) : mapMode === 'street' && streetMapData ? (
+                /* REAL STREET MAP WITH EXACT GPS PIN PLACEMENT */
+                <div className="relative h-[460px] w-full rounded-2xl border border-slate-200 overflow-hidden bg-slate-100 select-none">
+                  {/* Map Tile Layer */}
+                  <div className="absolute inset-0 pointer-events-none">
+                    {streetMapData.tiles.map(t => (
+                      <img
+                        key={`${t.tx}-${t.ty}-${streetMapData.zoom}`}
+                        src={t.url}
+                        alt=""
+                        draggable={false}
+                        className="absolute max-w-none"
                         style={{
-                          backgroundImage:
-                            'linear-gradient(to right, rgba(148,163,184,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.12) 1px, transparent 1px)',
-                          backgroundSize: '28px 28px',
+                          width: `${TILE_SIZE}px`,
+                          height: `${TILE_SIZE}px`,
+                          left: `calc(50% + ${t.leftOffset}px)`,
+                          top: `calc(50% + ${t.topOffset}px)`,
                         }}
-                      >
-                        {/* Radar Rings & Crosshairs */}
-                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                          <div className="w-44 h-44 sm:w-56 sm:h-56 rounded-full border border-indigo-300/40" />
-                          <div className="absolute w-72 h-72 sm:w-88 sm:h-88 rounded-full border border-slate-300/50 border-dashed" />
-                        </div>
-
-                        {/* Compass Labels */}
-                        <span className="absolute top-2 left-1/2 -translate-x-1/2 text-[10px] font-bold text-slate-400 tracking-widest">N</span>
-                        <span className="absolute bottom-2 left-1/2 -translate-x-1/2 text-[10px] font-bold text-slate-400 tracking-widest">S</span>
-                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 tracking-widest">W</span>
-                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 tracking-widest">E</span>
-
-                        <div
-                          className="relative z-10 grid gap-3 sm:gap-4 place-items-center mx-auto max-w-sm py-2"
-                          style={{
-                            gridTemplateColumns: `repeat(${activeScan.grid_size}, minmax(0, 1fr))`,
-                          }}
-                        >
-                          {activeScan.grid_points.map(pt => {
-                            const isSelectedPt = selectedPoint?.id === pt.id;
-                            const isCenterPt = pt.row_idx === centerCoordIndex && pt.col_idx === centerCoordIndex;
-                            return (
-                              <button
-                                key={pt.id}
-                                type="button"
-                                onClick={() => setSelectedPoint(pt)}
-                                className={`relative rounded-full border-2 font-extrabold flex items-center justify-center shadow-md transition-all cursor-pointer ${getPinSizeClass(
-                                  activeScan.grid_size
-                                )} ${getRankBadgeStyle(pt.rank)} ${
-                                  isSelectedPt ? 'ring-4 ring-indigo-500/45 scale-110 z-20' : 'hover:scale-105'
-                                }`}
-                                title={`Pin (${pt.row_idx + 1}, ${pt.col_idx + 1}) | ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)} | Rank: ${pt.rank ?? '21+'}`}
-                              >
-                                <span>{pt.rank ?? '21+'}</span>
-                                {isCenterPt && (
-                                  <span className="absolute -bottom-2 px-1.5 py-0.2 rounded-full bg-slate-900 text-white text-[8px] font-bold uppercase tracking-wider shadow-xs">
-                                    Center
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* Legend */}
-                      <div className="flex flex-wrap items-center justify-center gap-4 text-[11px] text-slate-600 pt-1">
-                        <span className="flex items-center gap-1.5">
-                          <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block" /> #1–3 (Top Pack)
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <span className="w-3 h-3 rounded-full bg-amber-400 inline-block" /> #4–10
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <span className="w-3 h-3 rounded-full bg-orange-500 inline-block" /> #11–20
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <span className="w-3 h-3 rounded-full bg-rose-600 inline-block" /> 21+ (Unranked)
-                        </span>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                {/* Pin Competitor Inspector */}
-                <div className="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <h3 className="text-sm font-bold text-slate-900">Pin Competitor Breakdown</h3>
-                    {selectedPoint && (
-                      <a
-                        href={`https://www.google.com/maps/search/${encodeURIComponent(selectedCampaign.keyword)}/@${selectedPoint.lat},${selectedPoint.lng},15z`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[11px] font-semibold text-indigo-600 hover:underline flex items-center gap-1"
-                      >
-                        <span>Open Maps</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
+                      />
+                    ))}
                   </div>
 
-                  {!selectedPoint ? (
-                    <div className="py-12 text-center space-y-2">
-                      <Compass className="w-8 h-8 text-slate-300 mx-auto" />
-                      <p className="text-xs text-slate-500">
-                        Click any pin on the geo-grid to inspect competitors at that exact GPS coordinate.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-bold uppercase text-slate-400">
-                            Grid Pin ({selectedPoint.row_idx + 1}, {selectedPoint.col_idx + 1})
-                            {selectedPoint.row_idx === centerCoordIndex && selectedPoint.col_idx === centerCoordIndex ? ' · Center' : ''}
-                          </p>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <p className="text-xs font-mono text-slate-700 truncate">
-                              {selectedPoint.lat.toFixed(5)}, {selectedPoint.lng.toFixed(5)}
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyCoords(selectedPoint.lat, selectedPoint.lng)}
-                              className="text-slate-400 hover:text-indigo-600 cursor-pointer"
-                              title="Copy GPS Coordinates"
-                            >
-                              {copiedCoords ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                            </button>
-                          </div>
-                        </div>
-                        <span className={`px-3 py-1 rounded-full text-xs font-extrabold border shrink-0 ${getRankBadgeStyle(selectedPoint.rank)}`}>
-                          Rank {selectedPoint.rank ? `#${selectedPoint.rank}` : '21+'}
-                        </span>
-                      </div>
+                  {/* Subtle Map Contrast Overlay */}
+                  <div className="absolute inset-0 bg-slate-900/5 pointer-events-none" />
 
-                      {selectedPoint.matched_title && (
-                        <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          <span className="font-semibold truncate">{selectedPoint.matched_title}</span>
-                          {selectedPoint.matched_rating && (
-                            <span className="ml-auto text-[11px] font-bold flex items-center gap-0.5 shrink-0">
-                              <Star className="w-3 h-3 text-amber-500 fill-current" />
-                              {selectedPoint.matched_rating}
-                              {selectedPoint.matched_reviews ? ` (${selectedPoint.matched_reviews.toLocaleString()})` : ''}
+                  {/* Floating Zoom Controls (Top Right) */}
+                  <div className="absolute top-3 right-3 z-30 flex flex-col bg-white/95 backdrop-blur-xs rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setMapZoomOffset(z => Math.min(3, z + 1))}
+                      className="p-2 hover:bg-slate-100 text-slate-700 border-b border-slate-100 cursor-pointer"
+                      title="Zoom In"
+                    >
+                      <ZoomIn className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMapZoomOffset(z => Math.max(-3, z - 1))}
+                      className="p-2 hover:bg-slate-100 text-slate-700 border-b border-slate-100 cursor-pointer"
+                      title="Zoom Out"
+                    >
+                      <ZoomOut className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMapZoomOffset(0)}
+                      className="p-2 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                      title="Reset Zoom"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Floating Scan Badge (Top Left) */}
+                  <div className="absolute top-3 left-3 z-30 bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2 text-[11px]">
+                    <Navigation className="w-3.5 h-3.5 text-indigo-600" />
+                    <span className="font-bold text-slate-800">{selectedCampaign.grid_size}×{selectedCampaign.grid_size} Grid</span>
+                    <span className="text-slate-300">|</span>
+                    <span className="text-slate-600">{selectedCampaign.radius_km} km</span>
+                  </div>
+
+                  {/* GPS Rank Pins Positioned via Web Mercator */}
+                  {activeScan.grid_points.map(pt => {
+                    const px = lngToPixelX(pt.lng, streetMapData.zoom);
+                    const py = latToPixelY(pt.lat, streetMapData.zoom);
+                    const offsetX = px - streetMapData.centerX;
+                    const offsetY = py - streetMapData.centerY;
+                    const isSelectedPt = selectedPoint?.id === pt.id;
+                    const isCenterPt = pt.row_idx === centerCoordIndex && pt.col_idx === centerCoordIndex;
+                    const pinSize = activeScan.grid_size >= 7 ? 'w-8 h-8 text-[11px]' : 'w-10 h-10 text-xs';
+
+                    return (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPoint(pt);
+                          setInspectorTab('pin');
+                        }}
+                        style={{
+                          left: `calc(50% + ${offsetX}px)`,
+                          top: `calc(50% + ${offsetY}px)`,
+                          transform: 'translate(-50%, -50%)',
+                        }}
+                        className={`absolute rounded-full border-2 font-extrabold flex items-center justify-center shadow-lg transition-transform cursor-pointer ${pinSize} ${getRankBadgeStyle(
+                          pt.rank
+                        )} ${isSelectedPt ? 'ring-4 ring-indigo-600/50 scale-125 z-30' : 'z-20 hover:scale-110'}`}
+                        title={`Pin (${pt.row_idx + 1}, ${pt.col_idx + 1}) | ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)} | Rank: ${pt.rank ?? '21+'}`}
+                      >
+                        <span>{pt.rank ?? '21+'}</span>
+                        {isCenterPt && (
+                          <span className="absolute -bottom-2.5 px-1.5 rounded-full bg-slate-900 text-white text-[8px] font-bold uppercase tracking-wider shadow-xs">
+                            Center
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  {/* Attribution */}
+                  <div className="absolute bottom-2 right-2 z-20 bg-white/80 backdrop-blur-xs px-2 py-0.5 rounded text-[9px] text-slate-500">
+                    © OpenStreetMap · © CARTO
+                  </div>
+                </div>
+              ) : (
+                /* CLEAN MATRIX FALLBACK VIEW */
+                <div
+                  className="h-[460px] bg-slate-100/90 rounded-2xl p-6 border border-slate-200 relative overflow-hidden flex items-center justify-center"
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(to right, rgba(148,163,184,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.14) 1px, transparent 1px)',
+                    backgroundSize: '28px 28px',
+                  }}
+                >
+                  <span className="absolute top-2.5 left-1/2 -translate-x-1/2 text-[10px] font-bold text-slate-400 tracking-widest">NORTH</span>
+                  <span className="absolute bottom-2.5 left-1/2 -translate-x-1/2 text-[10px] font-bold text-slate-400 tracking-widest">SOUTH</span>
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 tracking-widest">W</span>
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 tracking-widest">E</span>
+
+                  <div
+                    className="grid gap-3 sm:gap-4 place-items-center mx-auto max-w-sm"
+                    style={{
+                      gridTemplateColumns: `repeat(${activeScan.grid_size}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {activeScan.grid_points.map(pt => {
+                      const isSelectedPt = selectedPoint?.id === pt.id;
+                      const isCenterPt = pt.row_idx === centerCoordIndex && pt.col_idx === centerCoordIndex;
+                      return (
+                        <button
+                          key={pt.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPoint(pt);
+                            setInspectorTab('pin');
+                          }}
+                          className={`relative rounded-full border-2 font-extrabold flex items-center justify-center shadow-md transition-all cursor-pointer ${getMatrixPinSize(
+                            activeScan.grid_size
+                          )} ${getRankBadgeStyle(pt.rank)} ${
+                            isSelectedPt ? 'ring-4 ring-indigo-500/45 scale-110 z-20' : 'hover:scale-105'
+                          }`}
+                        >
+                          <span>{pt.rank ?? '21+'}</span>
+                          {isCenterPt && (
+                            <span className="absolute -bottom-2 px-1.5 rounded-full bg-slate-900 text-white text-[8px] font-bold uppercase">
+                              Center
                             </span>
                           )}
-                        </div>
-                      )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
-                      <div>
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-                          Top Competitors at this Pin
+              {/* Legend */}
+              <div className="flex flex-wrap items-center justify-center gap-4 text-[11px] text-slate-600 pt-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block" /> #1–3 (Top Pack)
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded-full bg-amber-400 inline-block" /> #4–10
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded-full bg-orange-500 inline-block" /> #11–20
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded-full bg-rose-600 inline-block" /> 21+ (Unranked)
+                </span>
+              </div>
+            </div>
+
+            {/* RIGHT: Pin & Market Intelligence Panel */}
+            <div className="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col space-y-4">
+              {/* Inspector Tabs */}
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab('pin')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      inspectorTab === 'pin' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-rose-500" />
+                    <span>Pin Breakdown</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab('leaders')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      inspectorTab === 'leaders' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Market Leaders</span>
+                  </button>
+                </div>
+
+                {inspectorTab === 'pin' && selectedPoint && (
+                  <a
+                    href={`https://www.google.com/maps/search/${encodeURIComponent(selectedCampaign.keyword)}/@${selectedPoint.lat},${selectedPoint.lng},15z`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] font-semibold text-indigo-600 hover:underline flex items-center gap-1 shrink-0"
+                  >
+                    <span>Google Maps</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+
+              {inspectorTab === 'pin' ? (
+                !selectedPoint ? (
+                  <div className="flex-1 flex flex-col items-center justify-center py-12 text-center space-y-2">
+                    <Compass className="w-9 h-9 text-slate-300" />
+                    <p className="text-xs text-slate-500 max-w-xs">
+                      Click any pin on the geo-grid map to inspect rankings and competitors at that exact GPS coordinate.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3 flex-1 flex flex-col">
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                          Grid Pin ({selectedPoint.row_idx + 1}, {selectedPoint.col_idx + 1})
+                          {selectedPoint.row_idx === centerCoordIndex && selectedPoint.col_idx === centerCoordIndex ? ' · Center' : ''}
                         </p>
-                        {!selectedPoint.competitors || selectedPoint.competitors.length === 0 ? (
-                          <p className="text-xs text-slate-400 italic">No competitor data captured for this pin.</p>
-                        ) : (
-                          <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
-                            {selectedPoint.competitors.map((comp, idx) => {
-                              const own = isOwnBusiness(comp.title);
-                              return (
-                                <div
-                                  key={`${comp.rank}-${idx}`}
-                                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs transition-colors ${
-                                    own
-                                      ? 'border-indigo-300 bg-indigo-50/70'
-                                      : 'border-slate-200 bg-white'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <span
-                                      className={`w-6 h-6 rounded-full font-bold text-[11px] flex items-center justify-center shrink-0 ${
-                                        comp.rank <= 3
-                                          ? 'bg-emerald-100 text-emerald-800'
-                                          : 'bg-slate-100 text-slate-700'
-                                      }`}
-                                    >
-                                      #{comp.rank}
-                                    </span>
-                                    <span className={`truncate ${own ? 'font-bold text-indigo-950' : 'font-semibold text-slate-800'}`}>
-                                      {comp.title}
-                                    </span>
-                                    {own && (
-                                      <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-bold uppercase shrink-0">
-                                        You
-                                      </span>
-                                    )}
-                                  </div>
-                                  {comp.rating && (
-                                    <span className="text-[11px] text-slate-600 flex items-center gap-1 shrink-0">
-                                      <Star className="w-3 h-3 text-amber-500 fill-current" />
-                                      {comp.rating}
-                                      {comp.reviews ? ` (${comp.reviews.toLocaleString()})` : ''}
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <p className="text-xs font-mono text-slate-700 truncate">
+                            {selectedPoint.lat.toFixed(5)}, {selectedPoint.lng.toFixed(5)}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCoords(selectedPoint.lat, selectedPoint.lng)}
+                            className="text-slate-400 hover:text-indigo-600 cursor-pointer"
+                            title="Copy GPS Coordinates"
+                          >
+                            {copiedCoords ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                      <span className={`px-3 py-1 rounded-full text-xs font-extrabold border shrink-0 ${getRankBadgeStyle(selectedPoint.rank)}`}>
+                        Rank {selectedPoint.rank ? `#${selectedPoint.rank}` : '21+'}
+                      </span>
+                    </div>
+
+                    {selectedPoint.matched_title && (
+                      <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="font-semibold truncate">{selectedPoint.matched_title}</span>
+                        {selectedPoint.matched_rating && (
+                          <span className="ml-auto text-[11px] font-bold flex items-center gap-0.5 shrink-0">
+                            <Star className="w-3 h-3 text-amber-500 fill-current" />
+                            {selectedPoint.matched_rating}
+                            {selectedPoint.matched_reviews ? ` (${selectedPoint.matched_reviews.toLocaleString()})` : ''}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex-1 flex flex-col min-h-0">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+                        Top Competitors at this Pin
+                      </p>
+                      {!selectedPoint.competitors || selectedPoint.competitors.length === 0 ? (
+                        <p className="text-xs text-slate-400 italic py-6 text-center">No competitor data captured for this pin.</p>
+                      ) : (
+                        <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                          {selectedPoint.competitors.map((comp, idx) => {
+                            const own = isOwnBusiness(comp.title);
+                            return (
+                              <div
+                                key={`${comp.rank}-${idx}`}
+                                className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                                  own ? 'border-indigo-300 bg-indigo-50/70' : 'border-slate-200 bg-white'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-6 h-6 rounded-full font-bold text-[11px] flex items-center justify-center shrink-0 ${
+                                      comp.rank <= 3
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-slate-100 text-slate-700'
+                                    }`}
+                                  >
+                                    #{comp.rank}
+                                  </span>
+                                  <span className={`truncate ${own ? 'font-bold text-indigo-950' : 'font-semibold text-slate-800'}`}>
+                                    {comp.title}
+                                  </span>
+                                  {own && (
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-bold uppercase shrink-0">
+                                      You
                                     </span>
                                   )}
                                 </div>
-                              );
-                            })}
+                                {comp.rating && (
+                                  <span className="text-[11px] text-slate-600 flex items-center gap-1 shrink-0">
+                                    <Star className="w-3 h-3 text-amber-500 fill-current" />
+                                    {comp.rating}
+                                    {comp.reviews ? ` (${comp.reviews.toLocaleString()})` : ''}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              ) : (
+                /* TAB 2: OVERALL MARKET LEADERS ACROSS ALL GRID PINS */
+                <div className="space-y-3 flex-1 flex flex-col">
+                  <p className="text-[11px] text-slate-500">
+                    Businesses dominating "{selectedCampaign.keyword}" across all {activeScan?.total_points || 0} grid coordinates.
+                  </p>
+                  {marketLeaders.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-slate-400">
+                      Run a scan to see overall market leaders across this geo-grid.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-[410px] overflow-y-auto pr-1">
+                      {marketLeaders.map((leader, idx) => {
+                        const totalPts = activeScan?.total_points || 1;
+                        const top3Share = Math.round((leader.top3Count / totalPts) * 100);
+                        return (
+                          <div
+                            key={leader.key}
+                            className={`p-3 rounded-xl border space-y-1.5 ${
+                              leader.isOwn ? 'border-indigo-300 bg-indigo-50/70' : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
+                                  {idx + 1}
+                                </span>
+                                <span className={`truncate ${leader.isOwn ? 'font-bold text-indigo-950' : 'font-semibold text-slate-800'}`}>
+                                  {leader.title}
+                                </span>
+                                {leader.isOwn && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-bold uppercase shrink-0">
+                                    You
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[11px] font-bold text-slate-700 shrink-0">
+                                Avg #{leader.avgRank}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[10px] text-slate-500">
+                              <span>
+                                Top 3 in <strong className="text-emerald-600">{leader.top3Count}/{totalPts}</strong> pins ({top3Share}%) · Best #{leader.bestRank}
+                              </span>
+                              {leader.rating && (
+                                <span className="flex items-center gap-0.5">
+                                  <Star className="w-3 h-3 text-amber-500 fill-current" />
+                                  {leader.rating}
+                                  {leader.reviews ? ` (${leader.reviews.toLocaleString()})` : ''}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        )}
-                      </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Create Campaign Modal */}
       {showCreateModal && (
