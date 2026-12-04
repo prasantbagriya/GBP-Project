@@ -52,6 +52,25 @@ class MapRankScannerService
     }
 
     /**
+     * Check whether Python Playwright + Chromium can run directly on this host.
+     */
+    public function canRunLocally(): bool
+    {
+        if (app()->environment('testing') || PHP_OS_FAMILY === 'Windows') {
+            return true;
+        }
+
+        $pythonBin = config('services.map_rank.python_bin') ?: env('MAP_RANK_PYTHON_BIN', 'python3');
+        $check = Process::timeout(8)->run([
+            $pythonBin,
+            '-c',
+            'import os, glob; from playwright.sync_api import sync_playwright; paths = glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium*/chrome*/chrome*")); print("OK" if paths else "MISSING")',
+        ]);
+
+        return $check->successful() && str_contains($check->output(), 'OK');
+    }
+
+    /**
      * Execute a MapRankScan via the Python Playwright scanner and persist all grid points.
      */
     public function runScan(MapRankScan $scan): MapRankScan

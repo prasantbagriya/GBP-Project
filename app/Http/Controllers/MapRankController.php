@@ -145,6 +145,15 @@ class MapRankController extends Controller
             ], 202);
         }
 
+        if (! $this->scannerService->canRunLocally()) {
+            return response()->json([
+                'success' => true,
+                'queued_for_worker' => true,
+                'scan' => $scan->fresh(),
+                'campaign' => $campaign->fresh(['scans' => fn ($q) => $q->limit(10)]),
+            ], 202);
+        }
+
         $completedScan = $this->scannerService->runScan($scan);
 
         return response()->json([

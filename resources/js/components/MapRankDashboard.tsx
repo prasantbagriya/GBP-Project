@@ -42,6 +42,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const [loadingScan, setLoadingScan] = useState(false);
   const [scanningUuid, setScanningUuid] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   // Create Modal State
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -189,6 +190,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     if (scanningUuid) return;
     setScanningUuid(campaignUuid);
     setErrorMsg(null);
+    setStatusBanner(null);
 
     try {
       const res = await fetch(`/api/map-rank/campaigns/${campaignUuid}/scan`, {
@@ -204,6 +206,46 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       if (data.campaign) {
         setCampaigns(prev => prev.map(c => (c.uuid === campaignUuid ? data.campaign : c)));
       }
+
+      // If queued on live server for the local PC Playwright worker, poll until completed
+      if (data.queued_for_worker && data.scan?.uuid) {
+        setStatusBanner('Scan queued! Your local PC Playwright worker is scanning Google Maps and syncing results to the live server...');
+        const scanUuid = data.scan.uuid;
+        let finished = false;
+
+        for (let attempt = 0; attempt < 60; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 3000));
+          const pollRes = await fetch(`/api/map-rank/scans/${scanUuid}`, {
+            headers: { Accept: 'application/json' },
+          });
+          if (!pollRes.ok) continue;
+          const pollData = await pollRes.json();
+          const polledScan: MapRankScan | undefined = pollData.scan;
+
+          if (polledScan && polledScan.status === 'completed') {
+            setActiveScan(polledScan);
+            const pts: MapRankGridPoint[] = polledScan.grid_points || [];
+            const centerIdx = Math.floor(pts.length / 2);
+            setSelectedPoint(pts[centerIdx] || pts[0] || null);
+            setStatusBanner(null);
+            await fetchCampaigns(true);
+            finished = true;
+            break;
+          }
+          if (polledScan && polledScan.status === 'failed') {
+            setStatusBanner(null);
+            setErrorMsg(`Scan issue: ${polledScan.error_message || 'Scanner failed'}`);
+            finished = true;
+            break;
+          }
+        }
+
+        if (!finished) {
+          setStatusBanner('Scan is still pending. Ensure your local PC worker (`php artisan maprank:worker`) is running.');
+        }
+        return;
+      }
+
       if (data.scan) {
         setActiveScan(data.scan);
         const pts: MapRankGridPoint[] = data.scan.grid_points || [];
@@ -299,6 +341,18 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
           </button>
         </div>
       </div>
+
+      {statusBanner && (
+        <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />
+            <span className="font-medium">{statusBanner}</span>
+          </div>
+          <button onClick={() => setStatusBanner(null)} className="text-indigo-500 hover:text-indigo-700 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">

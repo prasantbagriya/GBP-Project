@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\MapRankCampaign;
+use App\Models\MapRankScan;
 use App\Models\User;
 use App\Services\MapRankScannerService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -133,5 +134,55 @@ class MapRankTrackingTest extends TestCase
             'grid_size' => 3,
             'radius_km' => 5,
         ])->assertStatus(403);
+    }
+
+    public function test_maprank_worker_command_processes_pending_scan(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $campaign = MapRankCampaign::create([
+            'user_id' => $admin->id,
+            'business_name' => 'PCP Sikar',
+            'keyword' => 'jee coaching sikar',
+            'center_lat' => 27.6094,
+            'center_lng' => 75.1398,
+            'grid_size' => 3,
+            'radius_km' => 5.0,
+        ]);
+
+        $scan = MapRankScan::create([
+            'campaign_id' => $campaign->id,
+            'triggered_by_user_id' => $admin->id,
+            'status' => 'pending',
+            'grid_size' => 3,
+            'radius_km' => 5.0,
+            'total_points' => 9,
+            'completed_points' => 0,
+        ]);
+
+        $fakeResults = [];
+        for ($r = 0; $r < 3; $r++) {
+            for ($c = 0; $c < 3; $c++) {
+                $fakeResults[] = [
+                    'row_idx' => $r,
+                    'col_idx' => $c,
+                    'lat' => 27.6 + ($r * 0.01),
+                    'lng' => 75.1 + ($c * 0.01),
+                    'rank' => 1,
+                    'matched_title' => 'PCP Sikar',
+                    'matched_rating' => 4.8,
+                    'matched_reviews' => 1400,
+                    'competitors' => [],
+                ];
+            }
+        }
+
+        Process::fake([
+            '*' => Process::result(output: json_encode(['success' => true, 'results' => $fakeResults])),
+        ]);
+
+        $this->artisan('maprank:worker --once')->assertExitCode(0);
+
+        $this->assertSame('completed', $scan->fresh()->status);
+        $this->assertEquals(1.0, $scan->fresh()->avg_rank);
     }
 }
