@@ -1628,8 +1628,12 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
                 {analysisData.gbp_performance.keywords.length > 0 && (
                   <div className="space-y-2">
-                    <p className="text-xs font-semibold text-slate-700">Top Google Search Keywords (Impressions)</p>
-                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold text-slate-700">
+                        Top Google Search Keywords ({analysisData.gbp_performance.keywords.length} shown)
+                      </p>
+                    </div>
+                    <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
                       {analysisData.gbp_performance.keywords.map((kw, idx) => {
                         const maxImp = analysisData.gbp_performance.keywords[0]?.impressions || 1;
                         const pct = Math.max(6, Math.round((kw.impressions / maxImp) * 100));

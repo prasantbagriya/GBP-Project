@@ -353,18 +353,34 @@ class MapRankController extends Controller
                 $start = (clone $end)->subMonthsNoOverflow($monthsBack);
             }
 
-            $kwResponse = Http::withToken($accessToken)
-                ->timeout(8)
-                ->get("https://businessprofileperformance.googleapis.com/v1/locations/{$locationId}/searchkeywords/impressions/monthly", [
+            $keywords = [];
+            $kwPageToken = null;
+            $kwPage = 0;
+
+            do {
+                $kwParams = [
                     'monthlyRange.startMonth.year' => $start->year,
                     'monthlyRange.startMonth.month' => $start->month,
                     'monthlyRange.endMonth.year' => $end->year,
                     'monthlyRange.endMonth.month' => $end->month,
-                    'pageSize' => 50,
-                ]);
+                    'pageSize' => 100,
+                ];
+                if ($kwPageToken) {
+                    $kwParams['pageToken'] = $kwPageToken;
+                }
 
-            $keywords = [];
-            if ($kwResponse->successful()) {
+                $kwResponse = Http::withToken($accessToken)
+                    ->timeout(8)
+                    ->get("https://businessprofileperformance.googleapis.com/v1/locations/{$locationId}/searchkeywords/impressions/monthly", $kwParams);
+
+                if (! $kwResponse->successful()) {
+                    if ($kwPage === 0) {
+                        $kwErr = $kwResponse->json('error.message') ?? ('HTTP '.$kwResponse->status());
+                        $result['note'] = "GBP Performance Keywords API ({$kwErr}).";
+                    }
+                    break;
+                }
+
                 $result['connected'] = true;
                 $result['source'] = 'gbp_performance_api';
                 foreach ($kwResponse->json('searchKeywordsCounts', []) as $row) {
@@ -381,11 +397,15 @@ class MapRankController extends Controller
                         'is_threshold' => $val === null && $threshold !== null,
                     ];
                 }
+
+                $kwPageToken = $kwResponse->json('nextPageToken');
+                $kwPage++;
+            } while (! empty($kwPageToken) && $kwPage < 10);
+
+            if (! empty($keywords)) {
                 usort($keywords, fn (array $a, array $b): int => $b['impressions'] <=> $a['impressions']);
-                $result['keywords'] = array_slice($keywords, 0, 30);
-            } else {
-                $kwErr = $kwResponse->json('error.message') ?? ('HTTP '.$kwResponse->status());
-                $result['note'] = "GBP Performance Keywords API ({$kwErr}).";
+                $result['total_keywords_count'] = count($keywords);
+                $result['keywords'] = array_slice($keywords, 0, 250);
             }
 
             $dailyMetrics = [
