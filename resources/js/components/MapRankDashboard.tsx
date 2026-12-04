@@ -26,7 +26,8 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
-  ChevronDown,
+  Building2,
+  Sparkles,
 } from 'lucide-react';
 import { Location, MapRankCampaign, MapRankScan, MapRankGridPoint } from '../types';
 
@@ -42,7 +43,6 @@ const CITY_PRESETS = [
   { label: 'Mumbai', lat: 19.0760, lng: 72.8777 },
 ];
 
-// Web Mercator projection helpers for placing exact GPS pins on real map tiles
 const TILE_SIZE = 256;
 
 function lngToPixelX(lng: number, zoom: number): number {
@@ -75,7 +75,6 @@ function computeAutoZoom(points: MapRankGridPoint[], centerLat: number, radiusKm
     return 10;
   }
 
-  // Fallback estimate from radiusKm
   const metersAcross = Math.max(radiusKm, 1) * 2000;
   const latRad = (centerLat * Math.PI) / 180;
   for (let z = 16; z >= 9; z--) {
@@ -99,8 +98,19 @@ interface MarketLeaderRow {
   isOwn: boolean;
 }
 
+interface ProfileGroup {
+  profileKey: string;
+  business_name: string;
+  location_name: string | null;
+  place_id: string | null;
+  address?: string;
+  category?: string;
+  campaigns: MapRankCampaign[];
+}
+
 export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocation, locations }) => {
   const [campaigns, setCampaigns] = useState<MapRankCampaign[]>([]);
+  const [selectedProfileKey, setSelectedProfileKey] = useState<string | null>(null);
   const [selectedCampaignUuid, setSelectedCampaignUuid] = useState<string | null>(null);
   const [activeScan, setActiveScan] = useState<MapRankScan | null>(null);
   const [selectedPoint, setSelectedPoint] = useState<MapRankGridPoint | null>(null);
@@ -115,39 +125,99 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
   const [mapZoomOffset, setMapZoomOffset] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<'pin' | 'leaders'>('pin');
-  const [showCampaignMenu, setShowCampaignMenu] = useState(false);
-  const [campaignFilter, setCampaignFilter] = useState('');
   const [confirmDeleteUuid, setConfirmDeleteUuid] = useState<string | null>(null);
   const [copiedCoords, setCopiedCoords] = useState(false);
 
-  // Create Modal State
+  // Add Keywords Modal State
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [creating, setCreating] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [mapsUrlInput, setMapsUrlInput] = useState('');
   const [form, setForm] = useState({
-    location_name: activeLocation?.v4Name || activeLocation?.name || '',
-    business_name: activeLocation?.title || '',
-    place_id: activeLocation?.metadata?.placeId || '',
-    keyword: '',
+    location_name: '',
+    business_name: '',
+    place_id: '',
+    keywordsText: '',
     center_lat: '27.6094',
     center_lng: '75.1398',
     grid_size: 3,
     radius_km: 5,
   });
 
-  useEffect(() => {
-    if (activeLocation) {
-      setForm(prev => ({
-        ...prev,
-        location_name: prev.location_name || activeLocation.v4Name || activeLocation.name || '',
-        business_name: prev.business_name || activeLocation.title || '',
-        place_id: prev.place_id || activeLocation.metadata?.placeId || '',
-      }));
-    }
-  }, [activeLocation]);
+  // Group GBP locations + existing campaigns into unified Profiles
+  const profiles = useMemo<ProfileGroup[]>(() => {
+    const map = new Map<string, ProfileGroup>();
 
-  const fetchCampaigns = async (preserveSelected = true) => {
+    for (const loc of locations) {
+      const locName = loc.v4Name || loc.name || null;
+      const key = locName || `biz:${loc.title.trim().toLowerCase()}`;
+      map.set(key, {
+        profileKey: key,
+        business_name: loc.title,
+        location_name: locName,
+        place_id: loc.metadata?.placeId || null,
+        address: loc.address,
+        category: loc.primaryCategory,
+        campaigns: [],
+      });
+    }
+
+    for (const c of campaigns) {
+      let matchedKey: string | null = null;
+      if (c.location_name && map.has(c.location_name)) {
+        matchedKey = c.location_name;
+      } else {
+        const lowerBiz = c.business_name.trim().toLowerCase();
+        for (const [k, grp] of map.entries()) {
+          if (grp.business_name.trim().toLowerCase() === lowerBiz) {
+            matchedKey = k;
+            break;
+          }
+        }
+      }
+
+      if (matchedKey) {
+        map.get(matchedKey)!.campaigns.push(c);
+      } else {
+        const customKey = c.location_name || `biz:${c.business_name.trim().toLowerCase()}`;
+        if (!map.has(customKey)) {
+          map.set(customKey, {
+            profileKey: customKey,
+            business_name: c.business_name,
+            location_name: c.location_name || null,
+            place_id: c.place_id || null,
+            campaigns: [],
+          });
+        }
+        map.get(customKey)!.campaigns.push(c);
+      }
+    }
+
+    // Sort profiles: profiles with campaigns first, then alphabetically
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.campaigns.length !== a.campaigns.length) {
+        return b.campaigns.length - a.campaigns.length;
+      }
+      return a.business_name.localeCompare(b.business_name);
+    });
+  }, [locations, campaigns]);
+
+  const selectedProfile = useMemo(
+    () => profiles.find(p => p.profileKey === selectedProfileKey) || profiles[0] || null,
+    [profiles, selectedProfileKey]
+  );
+
+  const profileCampaigns = useMemo(
+    () => selectedProfile?.campaigns || [],
+    [selectedProfile]
+  );
+
+  const selectedCampaign = useMemo(
+    () => profileCampaigns.find(c => c.uuid === selectedCampaignUuid) || profileCampaigns[0] || null,
+    [profileCampaigns, selectedCampaignUuid]
+  );
+
+  const fetchCampaigns = async (preserveSelection = true) => {
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -159,19 +229,21 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         const list: MapRankCampaign[] = data.campaigns || [];
         setCampaigns(list);
 
-        const targetUuid =
-          preserveSelected && selectedCampaignUuid && list.some(c => c.uuid === selectedCampaignUuid)
-            ? selectedCampaignUuid
-            : list[0]?.uuid || null;
-
-        setSelectedCampaignUuid(targetUuid);
-        const chosen = list.find(c => c.uuid === targetUuid);
-        if (chosen?.scans && chosen.scans.length > 0) {
-          const preferredScan = chosen.scans.find(s => s.status === 'completed') || chosen.scans[0];
-          await loadScanDetails(preferredScan.uuid);
+        if (!preserveSelection || !selectedCampaignUuid) {
+          const first = list[0];
+          if (first) {
+            setSelectedCampaignUuid(first.uuid);
+            if (first.scans && first.scans.length > 0) {
+              const preferred = first.scans.find(s => s.status === 'completed') || first.scans[0];
+              await loadScanDetails(preferred.uuid);
+            }
+          }
         } else {
-          setActiveScan(null);
-          setSelectedPoint(null);
+          const current = list.find(c => c.uuid === selectedCampaignUuid);
+          if (current?.scans && current.scans.length > 0) {
+            const preferred = current.scans.find(s => s.status === 'completed') || current.scans[0];
+            await loadScanDetails(preferred.uuid);
+          }
         }
       }
     } catch {
@@ -184,6 +256,20 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   useEffect(() => {
     fetchCampaigns(false);
   }, []);
+
+  // Ensure a valid profile is selected once profiles load
+  useEffect(() => {
+    if (profiles.length === 0) return;
+    if (selectedProfileKey && profiles.some(p => p.profileKey === selectedProfileKey)) return;
+
+    const activeKey = activeLocation ? activeLocation.v4Name || activeLocation.name : null;
+    const activeMatch = activeKey ? profiles.find(p => p.profileKey === activeKey && p.campaigns.length > 0) : null;
+    const firstWithCampaigns = profiles.find(p => p.campaigns.length > 0);
+    const chosen = activeMatch || firstWithCampaigns || profiles[0];
+    if (chosen) {
+      setSelectedProfileKey(chosen.profileKey);
+    }
+  }, [profiles, activeLocation, selectedProfileKey]);
 
   const loadScanDetails = async (scanUuid: string) => {
     setLoadingScan(true);
@@ -206,24 +292,26 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     }
   };
 
-  const selectedCampaign = useMemo(
-    () => campaigns.find(c => c.uuid === selectedCampaignUuid) || null,
-    [campaigns, selectedCampaignUuid]
-  );
+  const handleSelectProfile = async (profile: ProfileGroup) => {
+    setSelectedProfileKey(profile.profileKey);
+    setConfirmDeleteUuid(null);
+    setErrorMsg(null);
+    setMapZoomOffset(0);
 
-  const filteredCampaigns = useMemo(() => {
-    const q = campaignFilter.trim().toLowerCase();
-    if (!q) return campaigns;
-    return campaigns.filter(
-      c =>
-        c.keyword.toLowerCase().includes(q) ||
-        c.business_name.toLowerCase().includes(q)
-    );
-  }, [campaigns, campaignFilter]);
+    const firstKeyword = profile.campaigns[0] || null;
+    setSelectedCampaignUuid(firstKeyword?.uuid || null);
+
+    if (firstKeyword?.scans && firstKeyword.scans.length > 0) {
+      const preferred = firstKeyword.scans.find(s => s.status === 'completed') || firstKeyword.scans[0];
+      await loadScanDetails(preferred.uuid);
+    } else {
+      setActiveScan(null);
+      setSelectedPoint(null);
+    }
+  };
 
   const handleSelectCampaign = async (campaign: MapRankCampaign) => {
     setSelectedCampaignUuid(campaign.uuid);
-    setShowCampaignMenu(false);
     setConfirmDeleteUuid(null);
     setErrorMsg(null);
     setMapZoomOffset(0);
@@ -234,6 +322,24 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       setActiveScan(null);
       setSelectedPoint(null);
     }
+  };
+
+  const openAddKeywordsModal = (profile?: ProfileGroup | null) => {
+    const target = profile || selectedProfile;
+    const existingCampaign = target?.campaigns[0];
+    setModalError(null);
+    setMapsUrlInput('');
+    setForm({
+      location_name: target?.location_name || '',
+      business_name: target?.business_name || '',
+      place_id: target?.place_id || '',
+      keywordsText: '',
+      center_lat: existingCampaign ? String(existingCampaign.center_lat) : '27.6094',
+      center_lng: existingCampaign ? String(existingCampaign.center_lng) : '75.1398',
+      grid_size: existingCampaign ? existingCampaign.grid_size : 3,
+      radius_km: existingCampaign ? existingCampaign.radius_km : 5,
+    });
+    setShowCreateModal(true);
   };
 
   const handleParseMapsUrl = (value: string) => {
@@ -250,45 +356,63 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     }
   };
 
-  const handleCreateCampaign = async (e: React.FormEvent) => {
+  const handleCreateCampaigns = async (e: React.FormEvent) => {
     e.preventDefault();
     if (creating) return;
+
+    const keywords = form.keywordsText
+      .split(/[\n,]+/)
+      .map(k => k.trim())
+      .filter(Boolean);
+
+    if (keywords.length === 0) {
+      setModalError('Please enter at least one keyword.');
+      return;
+    }
+
     setCreating(true);
     setModalError(null);
     setErrorMsg(null);
 
     try {
-      const res = await fetch('/api/map-rank/campaigns', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          location_name: form.location_name || null,
-          business_name: form.business_name,
-          place_id: form.place_id || null,
-          keyword: form.keyword,
-          center_lat: parseFloat(form.center_lat),
-          center_lng: parseFloat(form.center_lng),
-          grid_size: Number(form.grid_size),
-          radius_km: Number(form.radius_km),
-        }),
-      });
-      const data = await res.json();
-      if (data.success && data.campaign) {
+      const createdList: MapRankCampaign[] = [];
+      for (const kw of keywords) {
+        const res = await fetch('/api/map-rank/campaigns', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            location_name: form.location_name || null,
+            business_name: form.business_name,
+            place_id: form.place_id || null,
+            keyword: kw,
+            center_lat: parseFloat(form.center_lat),
+            center_lng: parseFloat(form.center_lng),
+            grid_size: Number(form.grid_size),
+            radius_km: Number(form.radius_km),
+          }),
+        });
+        const data = await res.json();
+        if (data.success && data.campaign) {
+          createdList.push(data.campaign);
+        } else {
+          setModalError(data.error || data.message || `Could not add keyword "${kw}".`);
+          break;
+        }
+      }
+
+      if (createdList.length > 0) {
         setShowCreateModal(false);
         setMapsUrlInput('');
-        setForm(prev => ({ ...prev, keyword: '' }));
-        setCampaigns(prev => [data.campaign, ...prev]);
-        setSelectedCampaignUuid(data.campaign.uuid);
+        setCampaigns(prev => [...createdList, ...prev]);
+        setSelectedCampaignUuid(createdList[0].uuid);
         setActiveScan(null);
         setSelectedPoint(null);
-      } else {
-        setModalError(data.error || data.message || 'Could not create campaign.');
       }
     } catch {
-      setModalError('Network error while creating campaign.');
+      setModalError('Network error while adding keywords.');
     } finally {
       setCreating(false);
     }
@@ -297,6 +421,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const handleRunScan = async (campaignUuid: string) => {
     if (scanningUuid) return;
     setScanningUuid(campaignUuid);
+    setSelectedCampaignUuid(campaignUuid);
     setErrorMsg(null);
     setStatusBanner(null);
 
@@ -382,10 +507,14 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         const remaining = campaigns.filter(c => c.uuid !== campaignUuid);
         setCampaigns(remaining);
         if (selectedCampaignUuid === campaignUuid) {
-          const next = remaining[0] || null;
-          setSelectedCampaignUuid(next?.uuid || null);
-          if (next?.scans && next.scans.length > 0) {
-            const preferred = next.scans.find(s => s.status === 'completed') || next.scans[0];
+          const nextInProfile = remaining.find(
+            c =>
+              (selectedProfile?.location_name && c.location_name === selectedProfile.location_name) ||
+              c.business_name.trim().toLowerCase() === selectedProfile?.business_name.trim().toLowerCase()
+          );
+          setSelectedCampaignUuid(nextInProfile?.uuid || null);
+          if (nextInProfile?.scans && nextInProfile.scans.length > 0) {
+            const preferred = nextInProfile.scans.find(s => s.status === 'completed') || nextInProfile.scans[0];
             await loadScanDetails(preferred.uuid);
           } else {
             setActiveScan(null);
@@ -394,7 +523,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         }
       }
     } catch {
-      setErrorMsg('Failed to delete campaign.');
+      setErrorMsg('Failed to delete keyword.');
     }
   };
 
@@ -413,7 +542,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     return targetWords.length > 0 && targetWords.every(w => t.includes(w));
   };
 
-  // Aggregated Market Leaders across all grid points in the active scan
   const marketLeaders = useMemo<MarketLeaderRow[]>(() => {
     const pts = activeScan?.grid_points || [];
     if (pts.length === 0) return [];
@@ -505,7 +633,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     return 'w-8 h-8 sm:w-9 sm:h-9 text-[11px] sm:text-xs';
   };
 
-  // Compute Street Map tiles & pin coordinates
   const streetMapData = useMemo(() => {
     if (!selectedCampaign) return null;
     const pts = activeScan?.grid_points || [];
@@ -542,7 +669,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   return (
     <div className="space-y-5">
-      {/* Top Hero & Campaign Switcher Bar */}
+      {/* STEP 1: HEADER & GBP PROFILE SELECTOR */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5">
@@ -553,11 +680,11 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold text-slate-900">MapRank Pro</h2>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  Live Geo-Grid Intelligence
+                  Profile-Based Local Rank Tracker
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Real Google Maps rankings plotted on street-level GPS coordinates with Share of Local Voice (SoLV).
+                Step 1: Select a GBP Profile · Step 2: Add & choose keywords · Step 3: View street-level Geo-Grid report.
               </p>
             </div>
           </div>
@@ -573,179 +700,201 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
             </button>
             <button
               type="button"
-              onClick={() => {
-                setModalError(null);
-                setShowCreateModal(true);
-              }}
+              onClick={() => openAddKeywordsModal(selectedProfile)}
               className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New Campaign</span>
+              <span>Add Keywords</span>
             </button>
-            {selectedCampaign && (
-              <button
-                type="button"
-                onClick={() => handleRunScan(selectedCampaign.uuid)}
-                disabled={!!scanningUuid}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50 cursor-pointer transition-colors"
-              >
-                {scanningUuid === selectedCampaign.uuid ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Scanning...</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Run Live Scan</span>
-                  </>
-                )}
-              </button>
-            )}
           </div>
         </div>
 
-        {/* Horizontal Campaign Selector Strip */}
-        {campaigns.length > 0 && (
-          <div className="pt-3 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="relative flex items-center gap-2 flex-wrap">
+        {/* Profile Cards Strip */}
+        <div className="pt-3 border-t border-slate-100 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-500" />
+              <span>1. Select Business Profile ({profiles.length})</span>
+            </span>
+          </div>
+
+          {profiles.length === 0 ? (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500 flex items-center justify-between">
+              <span>No GBP profiles connected yet. Add a custom profile & keywords to start tracking.</span>
               <button
                 type="button"
-                onClick={() => setShowCampaignMenu(v => !v)}
-                className="px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 flex items-center gap-2.5 text-left cursor-pointer transition-colors max-w-full"
+                onClick={() => openAddKeywordsModal(null)}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold text-[11px] cursor-pointer"
               >
-                <Search className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                <div className="min-w-0">
-                  <span className="text-xs font-bold text-slate-900 truncate block max-w-[240px] sm:max-w-[340px]">
-                    {selectedCampaign ? `"${selectedCampaign.keyword}"` : 'Select Campaign'}
-                  </span>
-                  {selectedCampaign && (
-                    <span className="text-[10px] text-slate-500 block truncate">
-                      {selectedCampaign.business_name} · {selectedCampaign.grid_size}×{selectedCampaign.grid_size} ({selectedCampaign.radius_km}km)
-                    </span>
-                  )}
-                </div>
-                <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${showCampaignMenu ? 'rotate-180' : ''}`} />
+                + Add Profile
               </button>
-
-              {/* Quick Campaign Pills (up to 3 recent) */}
-              <div className="hidden xl:flex items-center gap-1.5">
-                {campaigns.slice(0, 3).map(c => {
-                  const active = c.uuid === selectedCampaignUuid;
-                  return (
-                    <button
-                      key={c.uuid}
-                      type="button"
-                      onClick={() => handleSelectCampaign(c)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer truncate max-w-[180px] ${
-                        active
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                      }`}
-                      title={`${c.keyword} (${c.business_name})`}
-                    >
-                      {c.keyword}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Dropdown Popover for all campaigns */}
-              {showCampaignMenu && (
-                <div className="absolute left-0 top-full mt-2 w-80 sm:w-96 bg-white rounded-2xl border border-slate-200 shadow-xl z-40 overflow-hidden">
-                  <div className="p-2.5 border-b border-slate-100">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={campaignFilter}
-                        onChange={e => setCampaignFilter(e.target.value)}
-                        placeholder="Search keyword or business..."
-                        className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs outline-none focus:border-indigo-400"
-                      />
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+              {profiles.map(profile => {
+                const isSelected = selectedProfile?.profileKey === profile.profileKey;
+                const rankedCount = profile.campaigns.filter(c => c.last_avg_rank !== null && c.last_avg_rank !== undefined).length;
+                return (
+                  <button
+                    key={profile.profileKey}
+                    type="button"
+                    onClick={() => handleSelectProfile(profile)}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                      isSelected
+                        ? 'bg-indigo-50/80 border-indigo-500 ring-2 ring-indigo-500/20 shadow-xs'
+                        : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className={`text-xs font-bold truncate ${isSelected ? 'text-indigo-950' : 'text-slate-900'}`}>
+                          {profile.business_name}
+                        </p>
+                        <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                          {profile.category || profile.address || (profile.location_name ? 'Connected GBP Profile' : 'Custom Profile')}
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                          isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {profile.campaigns.length} KW
+                      </span>
                     </div>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
-                    {filteredCampaigns.map(c => {
-                      const isSelected = c.uuid === selectedCampaignUuid;
-                      const isConfirming = confirmDeleteUuid === c.uuid;
-                      return (
-                        <div
-                          key={c.uuid}
-                          onClick={() => handleSelectCampaign(c)}
-                          className={`p-3 cursor-pointer flex items-center justify-between gap-2 ${
-                            isSelected ? 'bg-indigo-50/80' : 'hover:bg-slate-50'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-slate-900 truncate">{c.keyword}</p>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              {c.business_name} · {c.grid_size}×{c.grid_size} ({c.radius_km}km)
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
-                            {c.last_avg_rank !== null && c.last_avg_rank !== undefined && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
-                                #{c.last_avg_rank}
-                              </span>
-                            )}
-                            {isConfirming ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteCampaign(c.uuid)}
-                                  className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
-                                >
-                                  Delete
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteUuid(null)}
-                                  className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] cursor-pointer"
-                                >
-                                  No
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteUuid(c.uuid)}
-                                className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
-                                title="Delete Campaign"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1.5 border-t border-slate-100">
+                      <span>{rankedCount} scanned</span>
+                      {isSelected && <span className="text-indigo-600 font-bold">Active Profile</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* STEP 2: KEYWORDS FOR SELECTED PROFILE */}
+        {selectedProfile && (
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Search className="w-3.5 h-3.5 text-emerald-600" />
+                <span>
+                  2. Keywords for "{selectedProfile.business_name}" ({profileCampaigns.length})
+                </span>
+              </span>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openAddKeywordsModal(selectedProfile)}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Keywords to this Profile</span>
+                </button>
+              </div>
             </div>
 
-            {selectedCampaign && (
-              <div className="flex items-center gap-2 flex-wrap">
-                {selectedCampaign.scans && selectedCampaign.scans.length > 0 && (
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <Clock className="w-3.5 h-3.5 text-slate-400" />
-                    <select
-                      value={activeScan?.uuid || ''}
-                      onChange={e => loadScanDetails(e.target.value)}
-                      className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 font-medium text-slate-700 outline-none max-w-[220px]"
+            {profileCampaigns.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-slate-600">
+                  No keywords added yet for <strong>{selectedProfile.business_name}</strong>. Add one or multiple keywords to track rankings!
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openAddKeywordsModal(selectedProfile)}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add First Keyword</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {profileCampaigns.map(c => {
+                  const active = selectedCampaign?.uuid === c.uuid;
+                  const isScanningThis = scanningUuid === c.uuid;
+                  const isConfirming = confirmDeleteUuid === c.uuid;
+                  return (
+                    <div
+                      key={c.uuid}
+                      onClick={() => handleSelectCampaign(c)}
+                      className={`group rounded-xl border px-3 py-2 flex items-center gap-2.5 cursor-pointer transition-all ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                          : 'bg-white text-slate-800 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                      }`}
                     >
-                      {selectedCampaign.scans.map(s => (
-                        <option key={s.uuid} value={s.uuid}>
-                          {s.completed_at
-                            ? new Date(s.completed_at).toLocaleString()
-                            : new Date(s.created_at || Date.now()).toLocaleString()}{' '}
-                          ({s.status})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold truncate max-w-[220px]">{c.keyword}</span>
+                          {c.last_avg_rank !== null && c.last_avg_rank !== undefined && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                active ? 'bg-emerald-500 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              }`}
+                            >
+                              #{c.last_avg_rank}
+                            </span>
+                          )}
+                        </div>
+                        <p className={`text-[10px] ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                          {c.grid_size}×{c.grid_size} · {c.radius_km}km
+                          {c.last_solv_score !== null && c.last_solv_score !== undefined ? ` · SoLV ${c.last_solv_score}%` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1 pl-1 border-l border-slate-200/30" onClick={e => e.stopPropagation()}>
+                        {isConfirming ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCampaign(c.uuid)}
+                              className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              Del
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUuid(null)}
+                              className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleRunScan(c.uuid)}
+                              disabled={!!scanningUuid}
+                              className={`p-1.5 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-50 ${
+                                active
+                                  ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                              }`}
+                              title="Run Live Scan"
+                            >
+                              {isScanningThis ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3 fill-current" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUuid(c.uuid)}
+                              className={`p-1.5 rounded-lg cursor-pointer ${
+                                active ? 'text-slate-400 hover:text-rose-400' : 'text-slate-400 hover:text-rose-600'
+                              }`}
+                              title="Delete Keyword"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -776,11 +925,11 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         </div>
       )}
 
-      {/* Empty / Initial Loading State */}
+      {/* STEP 3: REPORT FOR SELECTED PROFILE + KEYWORD */}
       {loading && campaigns.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-16 text-center text-slate-400 text-xs space-y-2 shadow-xs">
           <RefreshCw className="w-6 h-6 animate-spin mx-auto text-indigo-500" />
-          <p>Loading MapRank Pro campaigns...</p>
+          <p>Loading profile rank reports...</p>
         </div>
       ) : !selectedCampaign ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3 shadow-xs">
@@ -788,25 +937,77 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
             <Target className="w-7 h-7" />
           </div>
           <div>
-            <p className="text-base font-bold text-slate-800">No Rank Campaigns Yet</p>
+            <p className="text-base font-bold text-slate-800">
+              {selectedProfile ? `Add Keywords for "${selectedProfile.business_name}"` : 'Select a Profile & Add Keywords'}
+            </p>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-              Create your first keyword + GPS grid campaign to visualize Google Maps rankings on a live street map.
+              Add one or multiple target keywords under this profile to generate street-level Geo-Grid ranking reports.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => {
-              setModalError(null);
-              setShowCreateModal(true);
-            }}
+            onClick={() => openAddKeywordsModal(selectedProfile)}
             className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Create First Campaign</span>
+            <span>Add Keywords</span>
           </button>
         </div>
       ) : (
         <>
+          {/* Report Action Bar for Active Keyword */}
+          <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 flex-wrap text-xs">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">3. Rank Report:</span>
+              <span className="font-bold text-slate-900">{selectedCampaign.business_name}</span>
+              <span className="text-slate-300">→</span>
+              <span className="px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold">
+                "{selectedCampaign.keyword}"
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {selectedCampaign.scans && selectedCampaign.scans.length > 0 && (
+                <div className="flex items-center gap-1.5 text-xs">
+                  <Clock className="w-3.5 h-3.5 text-slate-400" />
+                  <select
+                    value={activeScan?.uuid || ''}
+                    onChange={e => loadScanDetails(e.target.value)}
+                    className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 font-medium text-slate-700 outline-none max-w-[220px]"
+                  >
+                    {selectedCampaign.scans.map(s => (
+                      <option key={s.uuid} value={s.uuid}>
+                        {s.completed_at
+                          ? new Date(s.completed_at).toLocaleString()
+                          : new Date(s.created_at || Date.now()).toLocaleString()}{' '}
+                        ({s.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => handleRunScan(selectedCampaign.uuid)}
+                disabled={!!scanningUuid}
+                className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {scanningUuid === selectedCampaign.uuid ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Scanning...</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Run Live Scan</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
           {/* KPI Strip (4 Cards) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
@@ -878,7 +1079,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   </p>
                 </div>
 
-                {/* Street Map vs Clean Matrix Toggle */}
                 <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
                   <button
                     type="button"
@@ -945,7 +1145,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   <div>
                     <p className="text-sm font-bold text-slate-800">Ready to Scan Google Maps</p>
                     <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                      Click "Run Live Scan" to check "{selectedCampaign.business_name}" across {selectedCampaign.grid_size * selectedCampaign.grid_size} GPS coordinates.
+                      Click "Run Live Scan" to check "{selectedCampaign.business_name}" for "{selectedCampaign.keyword}" across {selectedCampaign.grid_size * selectedCampaign.grid_size} GPS coordinates.
                     </p>
                   </div>
                   <button
@@ -959,9 +1159,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   </button>
                 </div>
               ) : mapMode === 'street' && streetMapData ? (
-                /* REAL STREET MAP WITH EXACT GPS PIN PLACEMENT */
                 <div className="relative h-[460px] w-full rounded-2xl border border-slate-200 overflow-hidden bg-slate-100 select-none">
-                  {/* Map Tile Layer */}
                   <div className="absolute inset-0 pointer-events-none">
                     {streetMapData.tiles.map(t => (
                       <img
@@ -980,10 +1178,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     ))}
                   </div>
 
-                  {/* Subtle Map Contrast Overlay */}
                   <div className="absolute inset-0 bg-slate-900/5 pointer-events-none" />
 
-                  {/* Floating Zoom Controls (Top Right) */}
                   <div className="absolute top-3 right-3 z-30 flex flex-col bg-white/95 backdrop-blur-xs rounded-xl border border-slate-200 shadow-sm overflow-hidden">
                     <button
                       type="button"
@@ -1011,7 +1207,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     </button>
                   </div>
 
-                  {/* Floating Scan Badge (Top Left) */}
                   <div className="absolute top-3 left-3 z-30 bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2 text-[11px]">
                     <Navigation className="w-3.5 h-3.5 text-indigo-600" />
                     <span className="font-bold text-slate-800">{selectedCampaign.grid_size}×{selectedCampaign.grid_size} Grid</span>
@@ -1019,7 +1214,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     <span className="text-slate-600">{selectedCampaign.radius_km} km</span>
                   </div>
 
-                  {/* GPS Rank Pins Positioned via Web Mercator */}
                   {activeScan.grid_points.map(pt => {
                     const px = lngToPixelX(pt.lng, streetMapData.zoom);
                     const py = latToPixelY(pt.lat, streetMapData.zoom);
@@ -1057,13 +1251,11 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     );
                   })}
 
-                  {/* Attribution */}
                   <div className="absolute bottom-2 right-2 z-20 bg-white/80 backdrop-blur-xs px-2 py-0.5 rounded text-[9px] text-slate-500">
                     © Esri · World Street Map
                   </div>
                 </div>
               ) : (
-                /* CLEAN MATRIX FALLBACK VIEW */
                 <div
                   className="h-[460px] bg-slate-100/90 rounded-2xl p-6 border border-slate-200 relative overflow-hidden flex items-center justify-center"
                   style={{
@@ -1113,7 +1305,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 </div>
               )}
 
-              {/* Legend */}
               <div className="flex flex-wrap items-center justify-center gap-4 text-[11px] text-slate-600 pt-1">
                 <span className="flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block" /> #1–3 (Top Pack)
@@ -1132,7 +1323,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
             {/* RIGHT: Pin & Market Intelligence Panel */}
             <div className="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col space-y-4">
-              {/* Inspector Tabs */}
               <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
                   <button
@@ -1271,7 +1461,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   </div>
                 )
               ) : (
-                /* TAB 2: OVERALL MARKET LEADERS ACROSS ALL GRID PINS */
                 <div className="space-y-3 flex-1 flex flex-col">
                   <p className="text-[11px] text-slate-500">
                     Businesses dominating "{selectedCampaign.keyword}" across all {activeScan?.total_points || 0} grid coordinates.
@@ -1335,14 +1524,16 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         </>
       )}
 
-      {/* Create Campaign Modal */}
+      {/* Add Keywords to Profile Modal */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
-                <MapPin className="w-5 h-5 text-rose-600" />
-                <h3 className="text-sm font-bold text-slate-900">New MapRank Pro Campaign</h3>
+                <Sparkles className="w-5 h-5 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Add Keywords {form.business_name ? `for ${form.business_name}` : ''}
+                </h3>
               </div>
               <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
@@ -1356,56 +1547,70 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
               </div>
             )}
 
-            <form onSubmit={handleCreateCampaign} className="space-y-3.5 text-xs">
-              {locations.length > 0 && (
+            <form onSubmit={handleCreateCampaigns} className="space-y-3.5 text-xs">
+              {profiles.length > 0 && (
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Link GBP Profile (Optional)</label>
+                  <label className="font-bold text-slate-700 block mb-1">Business Profile *</label>
                   <select
-                    value={form.location_name}
+                    value={
+                      profiles.find(
+                        p =>
+                          (p.location_name && p.location_name === form.location_name) ||
+                          p.business_name === form.business_name
+                      )?.profileKey || '__custom__'
+                    }
                     onChange={e => {
-                      const loc = locations.find(l => (l.v4Name || l.name) === e.target.value);
-                      setForm(prev => ({
-                        ...prev,
-                        location_name: e.target.value,
-                        business_name: loc?.title || prev.business_name,
-                        place_id: loc?.metadata?.placeId || prev.place_id,
-                      }));
+                      const prof = profiles.find(p => p.profileKey === e.target.value);
+                      if (prof) {
+                        const existing = prof.campaigns[0];
+                        setForm(prev => ({
+                          ...prev,
+                          location_name: prof.location_name || '',
+                          business_name: prof.business_name,
+                          place_id: prof.place_id || '',
+                          center_lat: existing ? String(existing.center_lat) : prev.center_lat,
+                          center_lng: existing ? String(existing.center_lng) : prev.center_lng,
+                        }));
+                      } else {
+                        setForm(prev => ({ ...prev, location_name: '', business_name: '', place_id: '' }));
+                      }
                     }}
                     className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-medium"
                   >
-                    <option value="">-- Custom Business Name --</option>
-                    {locations.map(l => (
-                      <option key={l.v4Name || l.name} value={l.v4Name || l.name}>
-                        {l.title}
+                    {profiles.map(p => (
+                      <option key={p.profileKey} value={p.profileKey}>
+                        {p.business_name} ({p.campaigns.length} keywords)
                       </option>
                     ))}
+                    <option value="__custom__">-- Custom Business Name --</option>
                   </select>
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Business Name *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. PCP Sikar"
-                    value={form.business_name}
-                    onChange={e => setForm({ ...form, business_name: e.target.value })}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Target Keyword *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. best neet coaching in sikar"
-                    value={form.keyword}
-                    onChange={e => setForm({ ...form, keyword: e.target.value })}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
-                  />
-                </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Business Name (as on Google Maps) *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. PCP Sikar (Prime Branch)"
+                  value={form.business_name}
+                  onChange={e => setForm({ ...form, business_name: e.target.value })}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Target Keywords * <span className="font-normal text-slate-400">(Add 1 per line or comma-separated)</span>
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  placeholder={'best neet coaching in sikar\nbest jee coaching in sikar\ntop coaching institute in sikar'}
+                  value={form.keywordsText}
+                  onChange={e => setForm({ ...form, keywordsText: e.target.value })}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
+                />
               </div>
 
               <div>
@@ -1485,13 +1690,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 </div>
               </div>
 
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between">
-                <span>Grid Summary:</span>
-                <span className="font-bold text-slate-800">
-                  {form.grid_size}×{form.grid_size} = {form.grid_size * form.grid_size} GPS Pins · {form.radius_km} km radius
-                </span>
-              </div>
-
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -1505,7 +1703,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   disabled={creating}
                   className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
                 >
-                  {creating ? 'Creating...' : 'Create Campaign'}
+                  {creating ? 'Adding Keywords...' : 'Add Keywords'}
                 </button>
               </div>
             </form>
