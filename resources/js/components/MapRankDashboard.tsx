@@ -160,6 +160,8 @@ interface ProfileAnalysisResponse {
   gbp_performance: {
     connected: boolean;
     source: string;
+    period?: string;
+    period_label?: string;
     keywords: Array<{ keyword: string; impressions: number; is_threshold?: boolean }>;
     metrics: {
       desktop_maps_impressions: number;
@@ -169,9 +171,15 @@ interface ProfileAnalysisResponse {
       maps_impressions: number;
       search_impressions: number;
       total_impressions: number;
+      maps_pct?: number;
+      search_pct?: number;
+      desktop_pct?: number;
+      mobile_pct?: number;
       website_clicks: number;
       call_clicks: number;
       direction_requests: number;
+      conversations?: number;
+      bookings?: number;
       total_actions: number;
       action_rate_pct: number;
     };
@@ -222,6 +230,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   // Simple View State
   const [viewMode, setViewMode] = useState<'geogrid' | 'analysis'>('geogrid');
+  const [perfPeriod, setPerfPeriod] = useState<'30d' | '90d' | '6m'>('6m');
   const [analysisData, setAnalysisData] = useState<ProfileAnalysisResponse | null>(null);
   const [loadingAnalysis, setLoadingAnalysis] = useState(false);
   const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
@@ -397,8 +406,9 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     }
   };
 
-  const fetchProfileAnalysis = async (profile: ProfileGroup | null) => {
+  const fetchProfileAnalysis = async (profile: ProfileGroup | null, periodOverride?: '30d' | '90d' | '6m') => {
     if (!profile) return;
+    const activePeriod = periodOverride || perfPeriod;
     setLoadingAnalysis(true);
     setErrorMsg(null);
     try {
@@ -407,6 +417,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       if (profile.business_name) params.set('business_name', profile.business_name);
       if (profile.totalReviews !== undefined) params.set('total_reviews', String(profile.totalReviews));
       if (profile.averageRating !== undefined) params.set('average_rating', String(profile.averageRating));
+      params.set('period', activePeriod);
 
       const res = await fetch(`/api/map-rank/profile-analysis?${params.toString()}`, {
         headers: { Accept: 'application/json' },
@@ -426,9 +437,9 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   useEffect(() => {
     if (viewMode === 'analysis' && selectedProfile) {
-      fetchProfileAnalysis(selectedProfile);
+      fetchProfileAnalysis(selectedProfile, perfPeriod);
     }
-  }, [viewMode, selectedProfile?.profileKey]);
+  }, [viewMode, selectedProfile?.profileKey, perfPeriod]);
 
   const handleExportAnalysisReport = () => {
     if (!analysisData || !selectedProfile) return;
@@ -1214,67 +1225,129 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
               </motion.div>
             )}
 
-            {/* Full Google Performance Report (Last 30 Days — shown when live API data is connected) */}
-            {analysisData.gbp_performance.connected && (
-              <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">Google Performance Report (Last 30 Days)</h3>
-                    <p className="text-xs text-slate-600">
-                      Live Maps & Search Impressions and Customer Actions from Google Business Profile API
-                    </p>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                    Live Google API
-                  </span>
+            {/* Full Google Performance Report (Overview, Engagement, Platform Split & Time Period) */}
+            <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Google Performance Report {analysisData.gbp_performance.period_label ? `(${analysisData.gbp_performance.period_label})` : ''}
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    Overview, Engagement, Search vs Maps Platform Split, and Customer Interactions
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <p className="text-slate-600 font-semibold">Maps Impressions</p>
-                    <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
-                      {analysisData.gbp_performance.metrics.maps_impressions.toLocaleString()}
-                    </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                      D: {analysisData.gbp_performance.metrics.desktop_maps_impressions.toLocaleString()} · M: {analysisData.gbp_performance.metrics.mobile_maps_impressions.toLocaleString()}
-                    </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                    {([
+                      { id: '30d', label: '30 Days' },
+                      { id: '90d', label: '3 Months' },
+                      { id: '6m', label: '6 Months' },
+                    ] as const).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPerfPeriod(opt.id)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                          perfPeriod === opt.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <p className="text-slate-600 font-semibold">Search Impressions</p>
-                    <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
-                      {analysisData.gbp_performance.metrics.search_impressions.toLocaleString()}
-                    </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                      D: {analysisData.gbp_performance.metrics.desktop_search_impressions.toLocaleString()} · M: {analysisData.gbp_performance.metrics.mobile_search_impressions.toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <p className="text-slate-600 font-semibold">Website Clicks</p>
-                    <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
-                      {analysisData.gbp_performance.metrics.website_clicks.toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <p className="text-slate-600 font-semibold">Call Clicks</p>
-                    <p className="text-lg font-bold text-emerald-700 mt-1 tabular-nums">
-                      {analysisData.gbp_performance.metrics.call_clicks.toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <p className="text-slate-600 font-semibold">Directions</p>
-                    <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
-                      {analysisData.gbp_performance.metrics.direction_requests.toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <p className="text-slate-600 font-semibold">Action Rate</p>
-                    <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
-                      {analysisData.gbp_performance.metrics.action_rate_pct}%
-                    </p>
-                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold ${
+                      analysisData.gbp_performance.connected
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {analysisData.gbp_performance.connected ? 'Live Google API' : 'Not Connected'}
+                  </span>
                 </div>
-              </motion.div>
-            )}
+              </div>
+
+              {!analysisData.gbp_performance.connected ? (
+                <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                  {analysisData.gbp_performance.note || 'Connect Google Business OAuth on the main dashboard to load live Google Performance metrics.'}
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <p className="text-slate-600 font-semibold">Total Profile Views</p>
+                      <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                        {analysisData.gbp_performance.metrics.total_impressions.toLocaleString()}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        Maps {analysisData.gbp_performance.metrics.maps_pct ?? 0}% · Search {analysisData.gbp_performance.metrics.search_pct ?? 0}%
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <p className="text-slate-600 font-semibold">Total Interactions</p>
+                      <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
+                        {analysisData.gbp_performance.metrics.total_actions.toLocaleString()}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        Action Rate: {analysisData.gbp_performance.metrics.action_rate_pct}%
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <p className="text-slate-600 font-semibold">Call Clicks</p>
+                      <p className="text-lg font-bold text-emerald-700 mt-1 tabular-nums">
+                        {analysisData.gbp_performance.metrics.call_clicks.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <p className="text-slate-600 font-semibold">Directions</p>
+                      <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                        {analysisData.gbp_performance.metrics.direction_requests.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <p className="text-slate-600 font-semibold">Website Clicks</p>
+                      <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
+                        {analysisData.gbp_performance.metrics.website_clicks.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <p className="text-slate-600 font-semibold">Chat & Bookings</p>
+                      <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                        {((analysisData.gbp_performance.metrics.conversations ?? 0) + (analysisData.gbp_performance.metrics.bookings ?? 0)).toLocaleString()}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        Msg: {analysisData.gbp_performance.metrics.conversations ?? 0} · Bkg: {analysisData.gbp_performance.metrics.bookings ?? 0}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Platform & Device Breakdown */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-1">
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                      <div className="flex justify-between font-semibold text-slate-800 tabular-nums">
+                        <span>Google Search ({analysisData.gbp_performance.metrics.search_impressions.toLocaleString()})</span>
+                        <span>Google Maps ({analysisData.gbp_performance.metrics.maps_impressions.toLocaleString()})</span>
+                      </div>
+                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden flex">
+                        <div className="h-full bg-indigo-600" style={{ width: `${analysisData.gbp_performance.metrics.search_pct ?? 50}%` }} />
+                        <div className="h-full bg-emerald-600" style={{ width: `${analysisData.gbp_performance.metrics.maps_pct ?? 50}%` }} />
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                      <div className="flex justify-between font-semibold text-slate-800 tabular-nums">
+                        <span>Mobile Views ({analysisData.gbp_performance.metrics.mobile_pct ?? 0}%)</span>
+                        <span>Desktop Views ({analysisData.gbp_performance.metrics.desktop_pct ?? 0}%)</span>
+                      </div>
+                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden flex">
+                        <div className="h-full bg-indigo-600" style={{ width: `${analysisData.gbp_performance.metrics.mobile_pct ?? 50}%` }} />
+                        <div className="h-full bg-amber-500" style={{ width: `${analysisData.gbp_performance.metrics.desktop_pct ?? 50}%` }} />
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </motion.div>
 
             {/* 4 Health Cards */}
             <motion.div variants={staggerContainer} className="grid grid-cols-2 lg:grid-cols-4 gap-3">

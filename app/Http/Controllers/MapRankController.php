@@ -203,6 +203,10 @@ class MapRankController extends Controller
     {
         $locationName = trim((string) $request->query('location_name', ''));
         $businessName = trim((string) $request->query('business_name', ''));
+        $period = (string) $request->query('period', '6m');
+        if (! in_array($period, ['30d', '90d', '6m'], true)) {
+            $period = '6m';
+        }
         $knownReviews = $request->query('total_reviews') !== null ? (int) $request->query('total_reviews') : null;
         $knownRating = $request->query('average_rating') !== null ? (float) $request->query('average_rating') : null;
 
@@ -228,7 +232,7 @@ class MapRankController extends Controller
             })
             ->values();
 
-        $gbpPerformance = $this->fetchGbpPerformanceInsights($locationName);
+        $gbpPerformance = $this->fetchGbpPerformanceInsights($locationName, $period);
         $geoAudit = $this->buildGeoGridProfileAudit($campaigns, $businessName, $knownReviews, $knownRating, $gbpPerformance);
 
         return response()->json([
@@ -247,11 +251,22 @@ class MapRankController extends Controller
      *
      * @return array<string, mixed>
      */
-    protected function fetchGbpPerformanceInsights(string $locationName): array
+    protected function fetchGbpPerformanceInsights(string $locationName, string $period = '6m'): array
     {
+        $endDate = Carbon::now()->subDays(2);
+        $daysBack = match ($period) {
+            '30d' => 29,
+            '90d' => 89,
+            default => 179,
+        };
+        $startDate = (clone $endDate)->subDays($daysBack);
+        $periodLabel = $startDate->format('M Y').' – '.$endDate->format('M Y');
+
         $result = [
             'connected' => false,
             'source' => 'none',
+            'period' => $period,
+            'period_label' => $periodLabel,
             'keywords' => [],
             'metrics' => [
                 'desktop_maps_impressions' => 0,
@@ -261,9 +276,15 @@ class MapRankController extends Controller
                 'maps_impressions' => 0,
                 'search_impressions' => 0,
                 'total_impressions' => 0,
+                'maps_pct' => 0,
+                'search_pct' => 0,
+                'desktop_pct' => 0,
+                'mobile_pct' => 0,
                 'website_clicks' => 0,
                 'call_clicks' => 0,
                 'direction_requests' => 0,
+                'conversations' => 0,
+                'bookings' => 0,
                 'total_actions' => 0,
                 'action_rate_pct' => 0,
             ],
@@ -289,17 +310,22 @@ class MapRankController extends Controller
                 return $result;
             }
 
+            $monthsBack = match ($period) {
+                '30d' => 0,
+                '90d' => 2,
+                default => 5,
+            };
             $end = Carbon::now()->subMonthNoOverflow();
-            $start = (clone $end)->subMonthsNoOverflow(2);
+            $start = (clone $end)->subMonthsNoOverflow($monthsBack);
 
             $kwResponse = Http::withToken($accessToken)
-                ->timeout(6)
+                ->timeout(8)
                 ->get("https://businessprofileperformance.googleapis.com/v1/locations/{$locationId}/searchkeywords/impressions/monthly", [
                     'monthlyRange.startMonth.year' => $start->year,
                     'monthlyRange.startMonth.month' => $start->month,
                     'monthlyRange.endMonth.year' => $end->year,
                     'monthlyRange.endMonth.month' => $end->month,
-                    'pageSize' => 25,
+                    'pageSize' => 50,
                 ]);
 
             $keywords = [];
@@ -321,14 +347,11 @@ class MapRankController extends Controller
                     ];
                 }
                 usort($keywords, fn (array $a, array $b): int => $b['impressions'] <=> $a['impressions']);
-                $result['keywords'] = array_slice($keywords, 0, 15);
+                $result['keywords'] = array_slice($keywords, 0, 30);
             } else {
                 $kwErr = $kwResponse->json('error.message') ?? ('HTTP '.$kwResponse->status());
                 $result['note'] = "GBP Performance Keywords API ({$kwErr}).";
             }
-
-            $endDate = Carbon::now()->subDays(2);
-            $startDate = (clone $endDate)->subDays(29);
 
             $dailyMetrics = [
                 'BUSINESS_IMPRESSIONS_DESKTOP_MAPS',
@@ -338,6 +361,8 @@ class MapRankController extends Controller
                 'WEBSITE_CLICKS',
                 'CALL_CLICKS',
                 'BUSINESS_DIRECTION_REQUESTS',
+                'BUSINESS_CONVERSATIONS',
+                'BUSINESS_BOOKINGS',
             ];
             $queryParts = array_map(fn (string $metric): string => 'dailyMetrics='.urlencode($metric), $dailyMetrics);
             $queryParts[] = 'dailyRange.startDate.year='.$startDate->year;
@@ -369,6 +394,8 @@ class MapRankController extends Controller
                     'WEBSITE_CLICKS' => 0,
                     'CALL_CLICKS' => 0,
                     'BUSINESS_DIRECTION_REQUESTS' => 0,
+                    'BUSINESS_CONVERSATIONS' => 0,
+                    'BUSINESS_BOOKINGS' => 0,
                 ];
 
                 foreach ($metricsResponse->json('multiDailyMetricTimeSeries', []) as $series) {
@@ -385,8 +412,14 @@ class MapRankController extends Controller
 
                 $mapsImp = $sums['BUSINESS_IMPRESSIONS_DESKTOP_MAPS'] + $sums['BUSINESS_IMPRESSIONS_MOBILE_MAPS'];
                 $searchImp = $sums['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH'] + $sums['BUSINESS_IMPRESSIONS_MOBILE_SEARCH'];
+                $desktopImp = $sums['BUSINESS_IMPRESSIONS_DESKTOP_MAPS'] + $sums['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH'];
+                $mobileImp = $sums['BUSINESS_IMPRESSIONS_MOBILE_MAPS'] + $sums['BUSINESS_IMPRESSIONS_MOBILE_SEARCH'];
                 $totalImp = $mapsImp + $searchImp;
-                $totalActions = $sums['WEBSITE_CLICKS'] + $sums['CALL_CLICKS'] + $sums['BUSINESS_DIRECTION_REQUESTS'];
+                $totalActions = $sums['WEBSITE_CLICKS']
+                    + $sums['CALL_CLICKS']
+                    + $sums['BUSINESS_DIRECTION_REQUESTS']
+                    + $sums['BUSINESS_CONVERSATIONS']
+                    + $sums['BUSINESS_BOOKINGS'];
 
                 $result['metrics'] = [
                     'desktop_maps_impressions' => $sums['BUSINESS_IMPRESSIONS_DESKTOP_MAPS'],
@@ -396,9 +429,15 @@ class MapRankController extends Controller
                     'maps_impressions' => $mapsImp,
                     'search_impressions' => $searchImp,
                     'total_impressions' => $totalImp,
+                    'maps_pct' => $totalImp > 0 ? round(($mapsImp / $totalImp) * 100, 1) : 0,
+                    'search_pct' => $totalImp > 0 ? round(($searchImp / $totalImp) * 100, 1) : 0,
+                    'desktop_pct' => $totalImp > 0 ? round(($desktopImp / $totalImp) * 100, 1) : 0,
+                    'mobile_pct' => $totalImp > 0 ? round(($mobileImp / $totalImp) * 100, 1) : 0,
                     'website_clicks' => $sums['WEBSITE_CLICKS'],
                     'call_clicks' => $sums['CALL_CLICKS'],
                     'direction_requests' => $sums['BUSINESS_DIRECTION_REQUESTS'],
+                    'conversations' => $sums['BUSINESS_CONVERSATIONS'],
+                    'bookings' => $sums['BUSINESS_BOOKINGS'],
                     'total_actions' => $totalActions,
                     'action_rate_pct' => $totalImp > 0 ? round(($totalActions / $totalImp) * 100, 1) : 0,
                 ];
