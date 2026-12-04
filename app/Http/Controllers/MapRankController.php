@@ -814,12 +814,16 @@ class MapRankController extends Controller
                     }
                 }
 
-                // If cache is empty or incomplete compared to Google's totalReviewCount, sync full history from Google API
+                // Always fetch at least page 1 (newest 50 reviews) so Today New Reviews is live;
+                // fetch up to 60 pages if cache is empty or incomplete.
                 $needsFullSync = empty($reviews) || ($cachedTotal !== null && count($reviews) < ($cachedTotal - 5));
-                if ($needsFullSync && str_contains($locationName, 'accounts/') && str_contains($locationName, '/locations/')) {
+                $maxPagesToFetch = $needsFullSync ? 60 : 1;
+                if (str_contains($locationName, 'accounts/') && str_contains($locationName, '/locations/')) {
                     $accessToken = $gbpController->resolveAccessToken();
                     if ($accessToken) {
-                        @set_time_limit(120);
+                        if ($needsFullSync) {
+                            @set_time_limit(120);
+                        }
                         $allRawReviews = [];
                         $pageToken = null;
                         $googleTotal = null;
@@ -847,6 +851,10 @@ class MapRankController extends Controller
                             }
                             if ($googleTotal === null && $revRes->json('totalReviewCount') !== null) {
                                 $googleTotal = (int) $revRes->json('totalReviewCount');
+                                if (count($reviews) < ($googleTotal - 5)) {
+                                    $maxPagesToFetch = 60;
+                                    @set_time_limit(120);
+                                }
                             }
                             if ($googleAvg === null && $revRes->json('averageRating') !== null) {
                                 $googleAvg = (float) $revRes->json('averageRating');
@@ -854,7 +862,7 @@ class MapRankController extends Controller
 
                             $pageToken = $revRes->json('nextPageToken');
                             $page++;
-                        } while (! empty($pageToken) && $page < 60);
+                        } while (! empty($pageToken) && $page < $maxPagesToFetch);
 
                         if (! empty($allRawReviews)) {
                             $formatted = [];
