@@ -205,6 +205,11 @@ interface ProfileAnalysisResponse {
       neutral_pct: number;
     }>;
   };
+  top_recommendations?: Array<{
+    status: 'action' | 'tip' | 'good';
+    title: string;
+    detail: string;
+  }>;
   audit: {
     summary: {
       total_keywords: number;
@@ -1647,6 +1652,32 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                       </div>
                     );
                   })()}
+
+                  {/* Top Recommendations (Google Performance Audience Tab Equivalent) */}
+                  {analysisData.top_recommendations && analysisData.top_recommendations.length > 0 && (
+                    <div className="pt-2 space-y-2.5">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Top Recommendations</p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {analysisData.top_recommendations.map((rec, idx) => (
+                          <div key={idx} className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-start gap-2.5 text-xs">
+                            <span
+                              className={`mt-0.5 w-2 h-2 rounded-full shrink-0 ${
+                                rec.status === 'action'
+                                  ? 'bg-rose-600'
+                                  : rec.status === 'tip'
+                                  ? 'bg-indigo-600'
+                                  : 'bg-emerald-600'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900">{rec.title}</p>
+                              <p className="text-slate-600 mt-0.5 leading-relaxed">{rec.detail}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </motion.div>

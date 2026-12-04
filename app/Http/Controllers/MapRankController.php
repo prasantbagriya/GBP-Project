@@ -237,6 +237,7 @@ class MapRankController extends Controller
         $gbpPerformance = $this->fetchGbpPerformanceInsights($locationName, $period, $customStart, $customEnd);
         $reviewsInsights = $this->buildReviewsInsights($locationName, $knownReviews, $knownRating);
         $geoAudit = $this->buildGeoGridProfileAudit($campaigns, $businessName, $knownReviews, $knownRating, $gbpPerformance);
+        $topRecommendations = $this->buildTopRecommendations($locationName, $reviewsInsights, $gbpPerformance, $geoAudit);
 
         return response()->json([
             'success' => true,
@@ -246,6 +247,7 @@ class MapRankController extends Controller
             ],
             'gbp_performance' => $gbpPerformance,
             'reviews_insights' => $reviewsInsights,
+            'top_recommendations' => $topRecommendations,
             'audit' => $geoAudit,
         ]);
     }
@@ -1083,5 +1085,124 @@ class MapRankController extends Controller
             'success' => true,
             'profiles' => $rows,
         ]);
+    }
+
+    /**
+     * Audit live Google Business Information API fields, unreplied reviews, and performance data
+     * to generate Google-style Top Recommendations.
+     *
+     * @param  array<string, mixed>  $reviewsInsights
+     * @param  array<string, mixed>  $gbpPerformance
+     * @param  array<string, mixed>  $geoAudit
+     * @return array<int, array<string, string>>
+     */
+    protected function buildTopRecommendations(string $locationName, array $reviewsInsights, array $gbpPerformance, array $geoAudit): array
+    {
+        $recs = [];
+
+        if ($locationName !== '' && preg_match('/locations\/(\d+)/', $locationName, $m)) {
+            $locationId = $m[1];
+            try {
+                /** @var GoogleBusinessController $gbpController */
+                $gbpController = app(GoogleBusinessController::class);
+                $accessToken = $gbpController->resolveAccessToken();
+
+                if ($accessToken) {
+                    $infoRes = Http::withToken($accessToken)
+                        ->timeout(6)
+                        ->get("https://mybusinessbusinessinformation.googleapis.com/v1/locations/{$locationId}", [
+                            'readMask' => 'title,profile,websiteUri,regularHours,phoneNumbers,categories',
+                        ]);
+
+                    if ($infoRes->successful()) {
+                        $info = $infoRes->json();
+                        $desc = trim((string) ($info['profile']['description'] ?? ''));
+                        if ($desc === '' || mb_strlen($desc) < 120) {
+                            $recs[] = [
+                                'status' => 'action',
+                                'title' => 'Add or Expand Business Description',
+                                'detail' => $desc === ''
+                                    ? 'Your Google Business Profile has no description yet. Add a 500-750 character description with your top services and city.'
+                                    : 'Your business description is short ('.mb_strlen($desc).' chars). Expand it up to 750 chars with high-impression keywords.',
+                            ];
+                        }
+
+                        if (empty($info['websiteUri'])) {
+                            $recs[] = [
+                                'status' => 'action',
+                                'title' => 'Add Your Official Website URL',
+                                'detail' => 'Profiles with a verified website link receive higher Website Clicks and stronger Google Search trust.',
+                            ];
+                        }
+
+                        if (empty($info['regularHours']['periods'])) {
+                            $recs[] = [
+                                'status' => 'action',
+                                'title' => 'Complete Opening & Business Hours',
+                                'detail' => 'Customers searching on Google Maps prefer listings with clear daily opening hours.',
+                            ];
+                        }
+
+                        $extraCats = count($info['categories']['additionalCategories'] ?? []);
+                        if ($extraCats === 0) {
+                            $recs[] = [
+                                'status' => 'tip',
+                                'title' => 'Add Secondary Business Categories',
+                                'detail' => 'Only 1 primary category is set. Adding relevant secondary categories helps rank for more local search queries.',
+                            ];
+                        }
+                    }
+                }
+
+                // Check unreplied reviews from cached reviews
+                $cached = $gbpController->getServerData('gbp_reviews_'.md5($locationName));
+                if (is_array($cached) && ! empty($cached['reviews'])) {
+                    $unreplied = 0;
+                    foreach ($cached['reviews'] as $r) {
+                        if (empty($r['reviewReply']['comment'])) {
+                            $unreplied++;
+                        }
+                    }
+                    if ($unreplied > 0) {
+                        $recs[] = [
+                            'status' => 'action',
+                            'title' => "Reply to {$unreplied} Unreplied Customer Review(s)",
+                            'detail' => 'Google recommends replying to every customer review promptly to boost engagement and local trust.',
+                        ];
+                    }
+                }
+            } catch (\Throwable $e) {
+            }
+        }
+
+        if (! empty($gbpPerformance['keywords'])) {
+            $topKw = $gbpPerformance['keywords'][0]['keyword'] ?? null;
+            if ($topKw) {
+                $recs[] = [
+                    'status' => 'tip',
+                    'title' => "Highlight Top Search Query: \"{$topKw}\"",
+                    'detail' => 'Use this high-impression query in your Google Posts, Q&A, and review responses to capture more clicks.',
+                ];
+            }
+        }
+
+        $solv = $geoAudit['summary']['solv_score'] ?? null;
+        if ($solv !== null && $solv < 70) {
+            $recs[] = [
+                'status' => 'tip',
+                'title' => 'Post Weekly Updates & Fresh Campus/Business Photos',
+                'detail' => 'Regular Google Posts and geo-tagged photos help lift Local 3-Pack visibility (currently '.$solv.'% SoLV).',
+            ];
+        }
+
+        if (empty($recs)) {
+            $recs[] = [
+                'status' => 'good',
+                'title' => 'Profile Completeness Looks Strong',
+                'detail' => 'Keep posting weekly updates, uploading fresh photos, and replying to all new reviews.',
+            ];
+        }
+
+        return $recs;
     }
 }
