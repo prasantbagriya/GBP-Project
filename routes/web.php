@@ -6,6 +6,7 @@ use App\Http\Controllers\ChatFlowController;
 use App\Http\Controllers\ChatWidgetController;
 use App\Http\Controllers\FacebookPageController;
 use App\Http\Controllers\GoogleBusinessController;
+use App\Http\Controllers\MapRankController;
 use App\Http\Controllers\TeamController;
 use App\Models\ChatWidget;
 use App\Models\User;
@@ -317,4 +318,16 @@ Route::middleware('auth')->prefix('api/chat/admin')->group(function () {
     Route::get('/widget/settings', [ChatFlowController::class, 'getWidgetSettings']);
     Route::post('/widget/settings', [ChatFlowController::class, 'updateWidgetSettings']);
     Route::get('/analytics', [ChatFlowController::class, 'getAnalytics']);
+});
+
+// ==========================================
+// MapRank Pro — Google Maps Local Rank Tracking (Protected by Auth)
+// ==========================================
+Route::middleware('auth')->prefix('api/map-rank')->group(function () {
+    Route::get('/campaigns', [MapRankController::class, 'index']);
+    Route::post('/campaigns', [MapRankController::class, 'store']);
+    Route::delete('/campaigns/{uuid}', [MapRankController::class, 'destroy']);
+    Route::post('/campaigns/{uuid}/scan', [MapRankController::class, 'scan']);
+    Route::get('/campaigns/{uuid}/scans', [MapRankController::class, 'scans']);
+    Route::get('/scans/{uuid}', [MapRankController::class, 'showScan']);
 });

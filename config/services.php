@@ -60,4 +60,8 @@ return [
         'sms_sender' => env('BREVO_SMS_SENDER', 'PrinceEdu'),
     ],
 
+    'map_rank' => [
+        'python_bin' => env('MAP_RANK_PYTHON_BIN', 'python'),
+    ],
+
 ];

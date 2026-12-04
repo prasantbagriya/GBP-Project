@@ -32,3 +32,6 @@ Thumbs.db
 .ua/intermediate/
 .ua/tmp/
 
+
+__pycache__/
+*.pyc

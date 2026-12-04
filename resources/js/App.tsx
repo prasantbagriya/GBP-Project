@@ -67,6 +67,7 @@ import { AiSentimentTopicsCard } from './components/reports/AiSentimentTopicsCar
 import { InfoTooltip } from './components/InfoTooltip';
 import { FacebookDashboard } from './components/facebook/FacebookDashboard';
 import { ChatManager } from './components/chat/ChatManager';
+import { MapRankDashboard } from './components/MapRankDashboard';
 import { getBusinessShiftedDate, isTodayBusinessDay as isToday, formatReviewTimestamp, formatLocalDate } from './utils/dateUtils';
 import { isItemAllowedForMember } from './utils/profileIsolation';
 import { parseStarRating } from './utils/reviewUtils';
@@ -2096,6 +2097,7 @@ export default function App() {
       subtitle: '',
       items: [
         { id: 'reports', label: 'Executive Analytics', icon: <TrendingUp className="w-4 h-4 text-indigo-600 shrink-0" /> },
+        { id: 'maprank', label: 'MapRank Pro (Local SEO)', icon: <MapPin className="w-4 h-4 text-rose-500 shrink-0" /> },
         { id: 'reviewTargets', label: 'Daily Review Targets', icon: <Target className="w-4 h-4 text-indigo-500 shrink-0" /> },
         { id: 'whatsappReport', label: 'WhatsApp Daily Digest', icon: <MessageCircle className="w-4 h-4 text-emerald-500 shrink-0" /> },
         { id: 'sheets', label: 'Google Sheets 2-Way Sync', icon: <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" /> },
@@ -4099,6 +4101,11 @@ export default function App() {
           {/* ================= TAB: WEBSITE SUPPORT CHATBOT ================= */}
           {activeTab === 'chat' && (
             <ChatManager panelUser={panelUser} />
+          )}
+
+          {/* ================= TAB: MAPRANK PRO (GOOGLE MAPS RANK TRACKING) ================= */}
+          {activeTab === 'maprank' && (
+            <MapRankDashboard activeLocation={activeLoc} locations={locations} />
           )}
 
         </div>

@@ -80,7 +80,7 @@ export interface SentimentAnalysis {
   actionRecommendation: string;
 }
 
-export type TabType = 'dashboard' | 'reviews' | 'reports' | 'autoreply' | 'posts' | 'services' | 'sheets' | 'growth' | 'whatsappReport' | 'reviewTargets' | 'widget' | 'team' | 'facebook' | 'chat';
+export type TabType = 'dashboard' | 'reviews' | 'reports' | 'autoreply' | 'posts' | 'services' | 'sheets' | 'growth' | 'whatsappReport' | 'reviewTargets' | 'widget' | 'team' | 'facebook' | 'chat' | 'maprank';
 
 export type HubType = 'reputation' | 'inbox' | 'automation' | 'reports' | 'team';
 
@@ -443,6 +443,72 @@ export interface ChatAnalyticsData {
     total_assigned: number;
     resolved_count: number;
   }>;
+}
+
+// ==========================================
+// MapRank Pro — Google Maps Local Rank Tracking Types
+// ==========================================
+
+export interface MapRankCompetitor {
+  rank: number;
+  title: string;
+  rating?: number | null;
+  reviews?: number | null;
+}
+
+export interface MapRankGridPoint {
+  id: number;
+  scan_id: number;
+  row_idx: number;
+  col_idx: number;
+  lat: number;
+  lng: number;
+  rank: number | null;
+  matched_title?: string | null;
+  matched_rating?: number | null;
+  matched_reviews?: number | null;
+  competitors?: MapRankCompetitor[];
+  scanned_at?: string | null;
+}
+
+export interface MapRankScan {
+  id: number;
+  uuid: string;
+  campaign_id: number;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  grid_size: number;
+  radius_km: number;
+  total_points: number;
+  completed_points: number;
+  avg_rank?: number | null;
+  top3_count: number;
+  top3_pct?: number | null;
+  solv_score?: number | null;
+  error_message?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at?: string;
+  grid_points?: MapRankGridPoint[];
+}
+
+export interface MapRankCampaign {
+  id: number;
+  uuid: string;
+  user_id?: number | null;
+  location_name?: string | null;
+  business_name: string;
+  place_id?: string | null;
+  keyword: string;
+  center_lat: number;
+  center_lng: number;
+  grid_size: number;
+  radius_km: number;
+  status: 'active' | 'paused';
+  last_scanned_at?: string | null;
+  last_avg_rank?: number | null;
+  last_top3_pct?: number | null;
+  last_solv_score?: number | null;
+  scans?: MapRankScan[];
 }
 
 

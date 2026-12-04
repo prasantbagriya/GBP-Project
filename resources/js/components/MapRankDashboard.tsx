@@ -1,0 +1,839 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  MapPin,
+  Plus,
+  Play,
+  Trash2,
+  RefreshCw,
+  Target,
+  TrendingUp,
+  Award,
+  Grid,
+  Compass,
+  Star,
+  AlertCircle,
+  CheckCircle2,
+  X,
+  Clock,
+  ExternalLink,
+  Search
+} from 'lucide-react';
+import { Location, MapRankCampaign, MapRankScan, MapRankGridPoint } from '../types';
+
+interface MapRankDashboardProps {
+  activeLocation?: Location | null;
+  locations: Location[];
+}
+
+const CITY_PRESETS = [
+  { label: 'Sikar, RJ', lat: 27.6094, lng: 75.1398 },
+  { label: 'Jaipur, RJ', lat: 26.9124, lng: 75.7873 },
+  { label: 'New Delhi', lat: 28.6139, lng: 77.2090 },
+  { label: 'Mumbai', lat: 19.0760, lng: 72.8777 },
+];
+
+export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocation, locations }) => {
+  const [campaigns, setCampaigns] = useState<MapRankCampaign[]>([]);
+  const [selectedCampaignUuid, setSelectedCampaignUuid] = useState<string | null>(null);
+  const [activeScan, setActiveScan] = useState<MapRankScan | null>(null);
+  const [selectedPoint, setSelectedPoint] = useState<MapRankGridPoint | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [loadingScan, setLoadingScan] = useState(false);
+  const [scanningUuid, setScanningUuid] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Create Modal State
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState({
+    location_name: activeLocation?.v4Name || activeLocation?.name || '',
+    business_name: activeLocation?.title || '',
+    place_id: activeLocation?.metadata?.placeId || '',
+    keyword: '',
+    center_lat: '27.6094',
+    center_lng: '75.1398',
+    grid_size: 3,
+    radius_km: 5,
+  });
+
+  useEffect(() => {
+    if (activeLocation) {
+      setForm(prev => ({
+        ...prev,
+        location_name: prev.location_name || activeLocation.v4Name || activeLocation.name || '',
+        business_name: prev.business_name || activeLocation.title || '',
+        place_id: prev.place_id || activeLocation.metadata?.placeId || '',
+      }));
+    }
+  }, [activeLocation]);
+
+  const fetchCampaigns = async (preserveSelected = true) => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/map-rank/campaigns', {
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json();
+      if (data.success) {
+        const list: MapRankCampaign[] = data.campaigns || [];
+        setCampaigns(list);
+
+        const targetUuid =
+          preserveSelected && selectedCampaignUuid && list.some(c => c.uuid === selectedCampaignUuid)
+            ? selectedCampaignUuid
+            : list[0]?.uuid || null;
+
+        setSelectedCampaignUuid(targetUuid);
+        const chosen = list.find(c => c.uuid === targetUuid);
+        if (chosen?.scans && chosen.scans.length > 0) {
+          await loadScanDetails(chosen.scans[0].uuid);
+        } else {
+          setActiveScan(null);
+          setSelectedPoint(null);
+        }
+      }
+    } catch (err) {
+      setErrorMsg('Failed to load MapRank Pro campaigns.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchCampaigns(false);
+  }, []);
+
+  const loadScanDetails = async (scanUuid: string) => {
+    setLoadingScan(true);
+    try {
+      const res = await fetch(`/api/map-rank/scans/${scanUuid}`, {
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json();
+      if (data.success && data.scan) {
+        setActiveScan(data.scan);
+        const pts: MapRankGridPoint[] = data.scan.grid_points || [];
+        const centerIdx = Math.floor(pts.length / 2);
+        setSelectedPoint(pts[centerIdx] || pts[0] || null);
+      }
+    } catch (err) {
+      console.error('Failed to load scan details', err);
+    } finally {
+      setLoadingScan(false);
+    }
+  };
+
+  const selectedCampaign = useMemo(
+    () => campaigns.find(c => c.uuid === selectedCampaignUuid) || null,
+    [campaigns, selectedCampaignUuid]
+  );
+
+  const handleSelectCampaign = async (campaign: MapRankCampaign) => {
+    setSelectedCampaignUuid(campaign.uuid);
+    setErrorMsg(null);
+    if (campaign.scans && campaign.scans.length > 0) {
+      await loadScanDetails(campaign.scans[0].uuid);
+    } else {
+      setActiveScan(null);
+      setSelectedPoint(null);
+    }
+  };
+
+  const handleCreateCampaign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (creating) return;
+    setCreating(true);
+    setErrorMsg(null);
+
+    try {
+      const res = await fetch('/api/map-rank/campaigns', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          location_name: form.location_name || null,
+          business_name: form.business_name,
+          place_id: form.place_id || null,
+          keyword: form.keyword,
+          center_lat: parseFloat(form.center_lat),
+          center_lng: parseFloat(form.center_lng),
+          grid_size: Number(form.grid_size),
+          radius_km: Number(form.radius_km),
+        }),
+      });
+      const data = await res.json();
+      if (data.success && data.campaign) {
+        setShowCreateModal(false);
+        setForm(prev => ({ ...prev, keyword: '' }));
+        setCampaigns(prev => [data.campaign, ...prev]);
+        setSelectedCampaignUuid(data.campaign.uuid);
+        setActiveScan(null);
+        setSelectedPoint(null);
+      } else {
+        setErrorMsg(data.error || data.message || 'Could not create campaign.');
+      }
+    } catch (err) {
+      setErrorMsg('Network error while creating campaign.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleRunScan = async (campaignUuid: string) => {
+    if (scanningUuid) return;
+    setScanningUuid(campaignUuid);
+    setErrorMsg(null);
+
+    try {
+      const res = await fetch(`/api/map-rank/campaigns/${campaignUuid}/scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ async: false }),
+      });
+      const data = await res.json();
+
+      if (data.campaign) {
+        setCampaigns(prev => prev.map(c => (c.uuid === campaignUuid ? data.campaign : c)));
+      }
+      if (data.scan) {
+        setActiveScan(data.scan);
+        const pts: MapRankGridPoint[] = data.scan.grid_points || [];
+        const centerIdx = Math.floor(pts.length / 2);
+        setSelectedPoint(pts[centerIdx] || pts[0] || null);
+      }
+      if (!data.success && data.error) {
+        setErrorMsg(`Scan issue: ${data.error}`);
+      }
+    } catch (err) {
+      setErrorMsg('Failed to execute Playwright Google Maps scan.');
+    } finally {
+      setScanningUuid(null);
+    }
+  };
+
+  const handleDeleteCampaign = async (campaignUuid: string) => {
+    if (!confirm('Delete this rank tracking campaign and all scan history?')) return;
+    try {
+      const res = await fetch(`/api/map-rank/campaigns/${campaignUuid}`, {
+        method: 'DELETE',
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const remaining = campaigns.filter(c => c.uuid !== campaignUuid);
+        setCampaigns(remaining);
+        if (selectedCampaignUuid === campaignUuid) {
+          const next = remaining[0] || null;
+          setSelectedCampaignUuid(next?.uuid || null);
+          if (next?.scans && next.scans.length > 0) {
+            await loadScanDetails(next.scans[0].uuid);
+          } else {
+            setActiveScan(null);
+            setSelectedPoint(null);
+          }
+        }
+      }
+    } catch (err) {
+      setErrorMsg('Failed to delete campaign.');
+    }
+  };
+
+  const getRankBadgeStyle = (rank: number | null) => {
+    if (rank === null) {
+      return 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700';
+    }
+    if (rank <= 3) {
+      return 'bg-emerald-500 text-white border-emerald-600 hover:bg-emerald-600';
+    }
+    if (rank <= 10) {
+      return 'bg-amber-400 text-slate-950 border-amber-500 hover:bg-amber-500';
+    }
+    return 'bg-orange-500 text-white border-orange-600 hover:bg-orange-600';
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3">
+          <div className="w-11 h-11 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+            <MapPin className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">MapRank Pro — Local Grid Rank Tracker</h2>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                Playwright Geo-Grid
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Track real Google Maps rankings across N×N GPS coordinates, Share of Local Voice (SoLV), and pin-level competitors.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => fetchCampaigns(true)}
+            className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCreateModal(true)}
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Rank Campaign</span>
+          </button>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Layout: Left Campaigns List (4 Cols) + Right Geo-Grid Heatmap & Inspector (8 Cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* LEFT: Campaigns List */}
+        <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Tracked Keywords ({campaigns.length})
+            </h3>
+          </div>
+
+          {loading && campaigns.length === 0 ? (
+            <div className="p-8 text-center text-slate-400 text-xs space-y-2">
+              <RefreshCw className="w-5 h-5 animate-spin mx-auto text-indigo-500" />
+              <p>Loading campaigns...</p>
+            </div>
+          ) : campaigns.length === 0 ? (
+            <div className="p-8 text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                <Target className="w-6 h-6" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-slate-800">No Rank Campaigns Yet</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Create your first keyword + geo-grid campaign to scan Google Maps rankings.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Create First Campaign</span>
+              </button>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-[650px] overflow-y-auto">
+              {campaigns.map(c => {
+                const isSelected = c.uuid === selectedCampaignUuid;
+                const isScanningThis = scanningUuid === c.uuid;
+                return (
+                  <div
+                    key={c.uuid}
+                    onClick={() => handleSelectCampaign(c)}
+                    className={`p-4 cursor-pointer transition ${
+                      isSelected ? 'bg-indigo-50/80 border-l-4 border-l-indigo-600' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Search className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <h4 className="text-xs font-bold text-slate-900 truncate">{c.keyword}</h4>
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">{c.business_name}</p>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold shrink-0">
+                        {c.grid_size}×{c.grid_size} · {c.radius_km}km
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 mt-3 pt-2.5 border-t border-slate-100 text-center">
+                      <div>
+                        <p className="text-[10px] text-slate-400">Avg Rank</p>
+                        <p className="text-xs font-bold text-slate-900">
+                          {c.last_avg_rank !== null && c.last_avg_rank !== undefined ? `#${c.last_avg_rank}` : '—'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-400">Top 3</p>
+                        <p className="text-xs font-bold text-emerald-600">
+                          {c.last_top3_pct !== null && c.last_top3_pct !== undefined ? `${c.last_top3_pct}%` : '—'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-400">SoLV</p>
+                        <p className="text-xs font-bold text-indigo-600">
+                          {c.last_solv_score !== null && c.last_solv_score !== undefined ? `${c.last_solv_score}%` : '—'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 mt-3">
+                      <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {c.last_scanned_at ? new Date(c.last_scanned_at).toLocaleDateString() : 'Never scanned'}
+                      </span>
+
+                      <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => handleRunScan(c.uuid)}
+                          disabled={!!scanningUuid}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        >
+                          {isScanningThis ? (
+                            <>
+                              <RefreshCw className="w-3 h-3 animate-spin" />
+                              <span>Scanning...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>Scan</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCampaign(c.uuid)}
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          title="Delete Campaign"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT: Geo-Grid Heatmap + Pin Competitor Inspector */}
+        <div className="lg:col-span-8 space-y-5">
+          {!selectedCampaign ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-500">
+              <Compass className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+              <p className="text-sm font-semibold text-slate-700">Select or create a campaign to view Geo-Grid Rankings</p>
+            </div>
+          ) : (
+            <>
+              {/* Active Campaign KPI Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Average Rank</span>
+                    <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
+                  </div>
+                  <p className="text-xl font-extrabold text-slate-900 mt-1">
+                    {activeScan?.avg_rank !== null && activeScan?.avg_rank !== undefined ? `#${activeScan.avg_rank}` : '—'}
+                  </p>
+                </div>
+
+                <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Top 3 Pack %</span>
+                    <Award className="w-3.5 h-3.5 text-emerald-500" />
+                  </div>
+                  <p className="text-xl font-extrabold text-emerald-600 mt-1">
+                    {activeScan?.top3_pct !== null && activeScan?.top3_pct !== undefined ? `${activeScan.top3_pct}%` : '—'}
+                  </p>
+                </div>
+
+                <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Share of Voice</span>
+                    <Target className="w-3.5 h-3.5 text-purple-500" />
+                  </div>
+                  <p className="text-xl font-extrabold text-indigo-600 mt-1">
+                    {activeScan?.solv_score !== null && activeScan?.solv_score !== undefined ? `${activeScan.solv_score}%` : '—'}
+                  </p>
+                </div>
+
+                <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Grid Pins</span>
+                    <Grid className="w-3.5 h-3.5 text-slate-500" />
+                  </div>
+                  <p className="text-xl font-extrabold text-slate-900 mt-1">
+                    {selectedCampaign.grid_size * selectedCampaign.grid_size} Pins
+                  </p>
+                </div>
+              </div>
+
+              {/* Geo-Grid + Inspector Split */}
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                {/* Geo-Grid Heatmap */}
+                <div className="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Geo-Grid Heatmap: "{selectedCampaign.keyword}"
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        Center: {selectedCampaign.center_lat.toFixed(4)}, {selectedCampaign.center_lng.toFixed(4)} · Radius: {selectedCampaign.radius_km} km
+                      </p>
+                    </div>
+
+                    {selectedCampaign.scans && selectedCampaign.scans.length > 0 && (
+                      <select
+                        value={activeScan?.uuid || ''}
+                        onChange={e => loadScanDetails(e.target.value)}
+                        className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 outline-none"
+                      >
+                        {selectedCampaign.scans.map(s => (
+                          <option key={s.uuid} value={s.uuid}>
+                            {s.completed_at ? new Date(s.completed_at).toLocaleString() : s.uuid} ({s.status})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {loadingScan ? (
+                    <div className="h-72 flex items-center justify-center text-slate-400 text-xs gap-2">
+                      <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                      <span>Loading geo-grid scan...</span>
+                    </div>
+                  ) : !activeScan || !activeScan.grid_points || activeScan.grid_points.length === 0 ? (
+                    <div className="h-72 bg-slate-50 border border-dashed border-slate-300 rounded-xl flex flex-col items-center justify-center p-6 text-center space-y-3">
+                      <MapPin className="w-8 h-8 text-indigo-500" />
+                      <div>
+                        <p className="text-sm font-bold text-slate-800">Ready to Scan Google Maps</p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Click "Run Live Scan" to check "{selectedCampaign.business_name}" across {selectedCampaign.grid_size * selectedCampaign.grid_size} GPS coordinates.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRunScan(selectedCampaign.uuid)}
+                        disabled={!!scanningUuid}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{scanningUuid === selectedCampaign.uuid ? 'Scanning via Playwright...' : 'Run Live Scan'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div
+                        className="bg-slate-100 rounded-xl p-4 sm:p-6 border border-slate-200 relative overflow-hidden"
+                        style={{
+                          backgroundImage: 'radial-gradient(#cbd5e1 1px, transparent 1px)',
+                          backgroundSize: '18px 18px',
+                        }}
+                      >
+                        <div
+                          className="grid gap-2 sm:gap-3 mx-auto max-w-md"
+                          style={{
+                            gridTemplateColumns: `repeat(${activeScan.grid_size}, minmax(0, 1fr))`,
+                          }}
+                        >
+                          {activeScan.grid_points.map(pt => {
+                            const isSelectedPt = selectedPoint?.id === pt.id;
+                            return (
+                              <button
+                                key={pt.id}
+                                type="button"
+                                onClick={() => setSelectedPoint(pt)}
+                                className={`aspect-square rounded-full border-2 font-extrabold text-xs sm:text-sm flex items-center justify-center shadow-sm transition-transform cursor-pointer ${getRankBadgeStyle(
+                                  pt.rank
+                                )} ${isSelectedPt ? 'ring-4 ring-indigo-500/40 scale-110 z-10' : 'hover:scale-105'}`}
+                                title={`Lat: ${pt.lat}, Lng: ${pt.lng} | Rank: ${pt.rank ?? '21+'}`}
+                              >
+                                {pt.rank ?? '21+'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Legend */}
+                      <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-slate-600 pt-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block" /> #1–3 (Top Pack)
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-3 h-3 rounded-full bg-amber-400 inline-block" /> #4–10
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-3 h-3 rounded-full bg-orange-500 inline-block" /> #11–20
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-3 h-3 rounded-full bg-rose-600 inline-block" /> 21+ (Unranked)
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Pin Competitor Inspector */}
+                <div className="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <h3 className="text-sm font-bold text-slate-900">Pin Competitor Breakdown</h3>
+                    {selectedPoint && (
+                      <a
+                        href={`https://www.google.com/maps/search/${encodeURIComponent(selectedCampaign.keyword)}/@${selectedPoint.lat},${selectedPoint.lng},15z`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] font-semibold text-indigo-600 hover:underline flex items-center gap-1"
+                      >
+                        <span>Open Maps</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+
+                  {!selectedPoint ? (
+                    <p className="text-xs text-slate-500 py-8 text-center">
+                      Click any pin on the geo-grid to inspect competitors at that exact GPS coordinate.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase text-slate-400">
+                            Grid Pin ({selectedPoint.row_idx + 1}, {selectedPoint.col_idx + 1})
+                          </p>
+                          <p className="text-xs font-mono text-slate-700 mt-0.5">
+                            {selectedPoint.lat.toFixed(5)}, {selectedPoint.lng.toFixed(5)}
+                          </p>
+                        </div>
+                        <span className={`px-3 py-1 rounded-full text-xs font-extrabold border ${getRankBadgeStyle(selectedPoint.rank)}`}>
+                          Rank {selectedPoint.rank ? `#${selectedPoint.rank}` : '21+'}
+                        </span>
+                      </div>
+
+                      {selectedPoint.matched_title && (
+                        <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span className="font-semibold truncate">{selectedPoint.matched_title}</span>
+                          {selectedPoint.matched_rating && (
+                            <span className="ml-auto text-[11px] font-bold flex items-center gap-0.5 shrink-0">
+                              <Star className="w-3 h-3 text-amber-500 fill-current" />
+                              {selectedPoint.matched_rating}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+                          Top Competitors at this Pin
+                        </p>
+                        {!selectedPoint.competitors || selectedPoint.competitors.length === 0 ? (
+                          <p className="text-xs text-slate-400 italic">No competitor data captured for this pin.</p>
+                        ) : (
+                          <div className="space-y-2">
+                            {selectedPoint.competitors.map((comp, idx) => (
+                              <div
+                                key={`${comp.rank}-${idx}`}
+                                className="p-2.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="w-6 h-6 rounded-full bg-slate-100 text-slate-700 font-bold text-[11px] flex items-center justify-center shrink-0">
+                                    #{comp.rank}
+                                  </span>
+                                  <span className="font-semibold text-slate-800 truncate">{comp.title}</span>
+                                </div>
+                                {comp.rating && (
+                                  <span className="text-[11px] text-slate-600 flex items-center gap-1 shrink-0">
+                                    <Star className="w-3 h-3 text-amber-500 fill-current" />
+                                    {comp.rating}
+                                    {comp.reviews ? ` (${comp.reviews})` : ''}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Create Campaign Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <MapPin className="w-5 h-5 text-rose-600" />
+                <h3 className="text-sm font-bold text-slate-900">New MapRank Pro Campaign</h3>
+              </div>
+              <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateCampaign} className="space-y-3.5 text-xs">
+              {locations.length > 0 && (
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Link GBP Profile (Optional)</label>
+                  <select
+                    value={form.location_name}
+                    onChange={e => {
+                      const loc = locations.find(l => (l.v4Name || l.name) === e.target.value);
+                      setForm(prev => ({
+                        ...prev,
+                        location_name: e.target.value,
+                        business_name: loc?.title || prev.business_name,
+                        place_id: loc?.metadata?.placeId || prev.place_id,
+                      }));
+                    }}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-medium"
+                  >
+                    <option value="">-- Custom Business Name --</option>
+                    {locations.map(l => (
+                      <option key={l.v4Name || l.name} value={l.v4Name || l.name}>
+                        {l.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Business Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. PCP Sikar"
+                    value={form.business_name}
+                    onChange={e => setForm({ ...form, business_name: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Target Keyword *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. best neet coaching in sikar"
+                    value={form.keyword}
+                    onChange={e => setForm({ ...form, keyword: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-slate-700">Center GPS Coordinates *</label>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {CITY_PRESETS.map(city => (
+                      <button
+                        key={city.label}
+                        type="button"
+                        onClick={() => setForm({ ...form, center_lat: String(city.lat), center_lng: String(city.lng) })}
+                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 text-[10px] font-semibold cursor-pointer"
+                      >
+                        {city.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    type="number"
+                    step="any"
+                    required
+                    placeholder="Latitude"
+                    value={form.center_lat}
+                    onChange={e => setForm({ ...form, center_lat: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono"
+                  />
+                  <input
+                    type="number"
+                    step="any"
+                    required
+                    placeholder="Longitude"
+                    value={form.center_lng}
+                    onChange={e => setForm({ ...form, center_lng: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Grid Size</label>
+                  <select
+                    value={form.grid_size}
+                    onChange={e => setForm({ ...form, grid_size: Number(e.target.value) })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-semibold"
+                  >
+                    <option value={3}>3×3 (9 Pins — Fast)</option>
+                    <option value={5}>5×5 (25 Pins — Standard)</option>
+                    <option value={7}>7×7 (49 Pins — Deep)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Radius (km)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="50"
+                    required
+                    value={form.radius_km}
+                    onChange={e => setForm({ ...form, radius_km: Number(e.target.value) })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-4 py-2 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {creating ? 'Creating...' : 'Create Campaign'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
