@@ -323,31 +323,40 @@ class MapRankController extends Controller
                 usort($keywords, fn (array $a, array $b): int => $b['impressions'] <=> $a['impressions']);
                 $result['keywords'] = array_slice($keywords, 0, 15);
             } else {
-                $result['note'] = 'GBP Performance API did not return keyword impressions for this location yet. Showing Geo-Grid & Competitor audit.';
+                $kwErr = $kwResponse->json('error.message') ?? ('HTTP '.$kwResponse->status());
+                $result['note'] = "GBP Performance Keywords API ({$kwErr}).";
             }
 
             $endDate = Carbon::now()->subDays(2);
             $startDate = (clone $endDate)->subDays(29);
 
+            $dailyMetrics = [
+                'BUSINESS_IMPRESSIONS_DESKTOP_MAPS',
+                'BUSINESS_IMPRESSIONS_MOBILE_MAPS',
+                'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH',
+                'BUSINESS_IMPRESSIONS_MOBILE_SEARCH',
+                'WEBSITE_CLICKS',
+                'CALL_CLICKS',
+                'BUSINESS_DIRECTION_REQUESTS',
+            ];
+            $queryParts = array_map(fn (string $metric): string => 'dailyMetrics='.urlencode($metric), $dailyMetrics);
+            $queryParts[] = 'dailyRange.startDate.year='.$startDate->year;
+            $queryParts[] = 'dailyRange.startDate.month='.$startDate->month;
+            $queryParts[] = 'dailyRange.startDate.day='.$startDate->day;
+            $queryParts[] = 'dailyRange.endDate.year='.$endDate->year;
+            $queryParts[] = 'dailyRange.endDate.month='.$endDate->month;
+            $queryParts[] = 'dailyRange.endDate.day='.$endDate->day;
+
+            $metricsUrl = "https://businessprofileperformance.googleapis.com/v1/locations/{$locationId}:fetchMultiDailyMetricsTimeSeries?".implode('&', $queryParts);
+
             $metricsResponse = Http::withToken($accessToken)
-                ->timeout(6)
-                ->get("https://businessprofileperformance.googleapis.com/v1/locations/{$locationId}:fetchMultiDailyMetricsTimeSeries", [
-                    'dailyMetrics' => [
-                        'BUSINESS_IMPRESSIONS_DESKTOP_MAPS',
-                        'BUSINESS_IMPRESSIONS_MOBILE_MAPS',
-                        'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH',
-                        'BUSINESS_IMPRESSIONS_MOBILE_SEARCH',
-                        'WEBSITE_CLICKS',
-                        'CALL_CLICKS',
-                        'BUSINESS_DIRECTION_REQUESTS',
-                    ],
-                    'dailyRange.startDate.year' => $startDate->year,
-                    'dailyRange.startDate.month' => $startDate->month,
-                    'dailyRange.startDate.day' => $startDate->day,
-                    'dailyRange.endDate.year' => $endDate->year,
-                    'dailyRange.endDate.month' => $endDate->month,
-                    'dailyRange.endDate.day' => $endDate->day,
-                ]);
+                ->timeout(8)
+                ->get($metricsUrl);
+
+            if (! $metricsResponse->successful() && empty($result['note'])) {
+                $mErr = $metricsResponse->json('error.message') ?? ('HTTP '.$metricsResponse->status());
+                $result['note'] = "GBP Performance Metrics API ({$mErr}).";
+            }
 
             if ($metricsResponse->successful()) {
                 $result['connected'] = true;
