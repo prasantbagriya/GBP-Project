@@ -556,10 +556,9 @@ class FacebookPageController extends Controller
 
         $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
         $modelsToTry = array_values(array_filter(array_unique([
-            'gemini-3.1-flash-lite',
-            'gemini-3.6-flash',
-            config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-3.1-flash-lite',
+            config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash',
             'gemini-2.5-flash',
+            'gemini-2.0-flash',
         ])));
 
         if (! empty($apiKey)) {
