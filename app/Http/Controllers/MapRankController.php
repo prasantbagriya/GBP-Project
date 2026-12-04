@@ -1472,6 +1472,39 @@ class MapRankController extends Controller
             }
         }
 
+        // If no unreplied reviews found in cache, fetch live page 1 from Google API
+        if (empty($unreplied) && str_contains($locationName, 'accounts/') && str_contains($locationName, '/locations/')) {
+            $accessToken = $gbpController->resolveAccessToken();
+            if ($accessToken) {
+                try {
+                    $revRes = Http::withoutVerifying()
+                        ->timeout(8)
+                        ->withToken($accessToken)
+                        ->get("https://mybusiness.googleapis.com/v4/{$locationName}/reviews", ['pageSize' => 50]);
+                    if ($revRes->successful()) {
+                        $fresh = [];
+                        foreach ($revRes->json('reviews', []) as $rawRev) {
+                            $formatted = $gbpController->formatRawGoogleReview($rawRev, $locationName);
+                            $fresh[] = $formatted;
+                            if (empty($formatted['reviewReply']['comment'])) {
+                                $unreplied[] = $formatted;
+                            }
+                        }
+                        if (! empty($fresh)) {
+                            $merged = $gbpController->mergeReviewsWithCache($fresh, $reviews, ! empty($revRes->json('nextPageToken')));
+                            $gbpController->saveServerData('gbp_reviews_'.md5($locationName), [
+                                'reviews' => $merged,
+                                'averageRating' => $revRes->json('averageRating') ?? ($cached['averageRating'] ?? null),
+                                'totalReviewCount' => $revRes->json('totalReviewCount') ?? ($cached['totalReviewCount'] ?? count($merged)),
+                                'savedAt' => now()->toIso8601String(),
+                            ]);
+                        }
+                    }
+                } catch (\Throwable $e) {
+                }
+            }
+        }
+
         usort($unreplied, fn (array $a, array $b): int => strcmp((string) ($b['createTime'] ?? ''), (string) ($a['createTime'] ?? '')));
         $selected = array_slice($unreplied, 0, $limit);
 

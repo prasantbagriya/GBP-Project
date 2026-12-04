@@ -1417,48 +1417,43 @@ class GoogleBusinessController extends Controller
         } catch (\Throwable $e) {
         }
 
-        // Serve cached reviews immediately (<50ms) only when cache is complete and user did not request refresh
+        // Serve cached reviews immediately (<50ms) unless user explicitly requests refresh
         if (! $forceRefresh) {
             $cached = $this->getServerData($locKey) ?? ($v4Name ? $this->getServerData('gbp_reviews_'.md5($v4Name)) : null) ?? $this->getServerData('gbp_reviews_'.$locIdHash);
             if (is_array($cached) && ! empty($cached['reviews'])) {
                 $cachedReviews = $cached['reviews'];
-                $cachedTotal = (int) ($cached['totalReviewCount'] ?? ($reportTotal ?? 0));
-                $cacheIsComplete = ($cachedTotal <= 0) || (count($cachedReviews) >= ($cachedTotal - 5));
+                usort($cachedReviews, function ($a, $b) {
+                    return strcmp($b['createTime'] ?? '', $a['createTime'] ?? '');
+                });
 
-                if ($cacheIsComplete) {
-                    usort($cachedReviews, function ($a, $b) {
-                        return strcmp($b['createTime'] ?? '', $a['createTime'] ?? '');
-                    });
-
-                    $todayCount = 0;
-                    foreach ($cachedReviews as $cr) {
-                        $ctime = $cr['createTime'] ?? '';
-                        if (! empty($ctime) && $this->isCreatedTodayBusinessDay($ctime)) {
-                            $todayCount++;
-                        }
+                $todayCount = 0;
+                foreach ($cachedReviews as $cr) {
+                    $ctime = $cr['createTime'] ?? '';
+                    if (! empty($ctime) && $this->isCreatedTodayBusinessDay($ctime)) {
+                        $todayCount++;
                     }
-
-                    $finalToday = ! empty($cachedReviews) ? $todayCount : ($reportTodayNew ?: 0);
-
-                    // Compute real review average if cached average is missing
-                    $cachedAvg = $cached['averageRating'] ?? $reportRating;
-                    if ($cachedAvg === null && ! empty($cachedReviews)) {
-                        $sum = 0;
-                        foreach ($cachedReviews as $cr) {
-                            $sum += $this->ratingStringToNumber((string) ($cr['starRating'] ?? 'FIVE'));
-                        }
-                        $cachedAvg = round($sum / count($cachedReviews), 1);
-                    }
-
-                    return response()->json([
-                        'reviews' => $cachedReviews,
-                        'averageRating' => $cachedAvg ?? 5.0,
-                        'totalReviewCount' => $cached['totalReviewCount'] ?? ($reportTotal ?? count($cachedReviews)),
-                        'todayReviewsCount' => $finalToday,
-                        'cached' => true,
-                        'allTime' => true,
-                    ]);
                 }
+
+                $finalToday = ! empty($cachedReviews) ? $todayCount : ($reportTodayNew ?: 0);
+
+                // Compute real review average if cached average is missing
+                $cachedAvg = $cached['averageRating'] ?? $reportRating;
+                if ($cachedAvg === null && ! empty($cachedReviews)) {
+                    $sum = 0;
+                    foreach ($cachedReviews as $cr) {
+                        $sum += $this->ratingStringToNumber((string) ($cr['starRating'] ?? 'FIVE'));
+                    }
+                    $cachedAvg = round($sum / count($cachedReviews), 1);
+                }
+
+                return response()->json([
+                    'reviews' => $cachedReviews,
+                    'averageRating' => $cachedAvg ?? 5.0,
+                    'totalReviewCount' => $cached['totalReviewCount'] ?? ($reportTotal ?? count($cachedReviews)),
+                    'todayReviewsCount' => $finalToday,
+                    'cached' => true,
+                    'allTime' => true,
+                ]);
             }
         }
 
@@ -1470,16 +1465,14 @@ class GoogleBusinessController extends Controller
             $pageToken = null;
             $googleTotalCount = null;
             $googleAvgRating = null;
-            // Fetch full review history (up to 60 pages = 3,000 reviews) if cache is incomplete; otherwise 6 pages on refresh
-            $cachedTotal = (int) ($cached['totalReviewCount'] ?? 0);
-            $needsFullSync = empty($existingReviews) || ($cachedTotal > 0 && count($existingReviews) < ($cachedTotal - 10));
-            $maxPages = $needsFullSync ? 60 : 6;
-            if ($needsFullSync) {
-                @set_time_limit(120);
-            }
+            $maxPages = empty($existingReviews) ? 20 : 8;
+            $loopStart = microtime(true);
             $page = 0;
 
             do {
+                if ($page > 0 && (microtime(true) - $loopStart) > 16.0) {
+                    break;
+                }
                 $params = ['pageSize' => 50];
                 if ($pageToken) {
                     $params['pageToken'] = $pageToken;
@@ -1511,10 +1504,6 @@ class GoogleBusinessController extends Controller
 
                 if ($googleTotalCount === null && $response->json('totalReviewCount') !== null) {
                     $googleTotalCount = (int) $response->json('totalReviewCount');
-                    if (count($existingReviews) < ($googleTotalCount - 10)) {
-                        $maxPages = 60;
-                        @set_time_limit(120);
-                    }
                 }
                 if ($googleAvgRating === null && $response->json('averageRating') !== null) {
                     $googleAvgRating = (float) $response->json('averageRating');
