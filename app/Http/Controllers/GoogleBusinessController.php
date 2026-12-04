@@ -1465,8 +1465,13 @@ class GoogleBusinessController extends Controller
             $pageToken = null;
             $googleTotalCount = null;
             $googleAvgRating = null;
-            // Allow up to 15 pages (750 reviews) on initial load, and up to 6 pages (300 reviews) on refresh
-            $maxPages = empty($existingReviews) ? 15 : 6;
+            // Fetch full review history (up to 60 pages = 3,000 reviews) if cache is incomplete; otherwise 6 pages on refresh
+            $cachedTotal = (int) ($cached['totalReviewCount'] ?? 0);
+            $needsFullSync = empty($existingReviews) || ($cachedTotal > 0 && count($existingReviews) < ($cachedTotal - 10));
+            $maxPages = $needsFullSync ? 60 : 6;
+            if ($needsFullSync) {
+                @set_time_limit(120);
+            }
             $page = 0;
 
             do {
@@ -1501,6 +1506,10 @@ class GoogleBusinessController extends Controller
 
                 if ($googleTotalCount === null && $response->json('totalReviewCount') !== null) {
                     $googleTotalCount = (int) $response->json('totalReviewCount');
+                    if (count($existingReviews) < ($googleTotalCount - 10)) {
+                        $maxPages = 60;
+                        @set_time_limit(120);
+                    }
                 }
                 if ($googleAvgRating === null && $response->json('averageRating') !== null) {
                     $googleAvgRating = (float) $response->json('averageRating');
