@@ -145,9 +145,11 @@ interface ProfileGroup {
   business_name: string;
   location_name: string | null;
   place_id: string | null;
+  storeCode?: string;
   address?: string;
   category?: string;
   totalReviews?: number;
+  todayNewReviews?: number;
   averageRating?: number;
   campaigns: MapRankCampaign[];
 }
@@ -160,12 +162,18 @@ interface ProfileAnalysisResponse {
     source: string;
     keywords: Array<{ keyword: string; impressions: number; is_threshold?: boolean }>;
     metrics: {
+      desktop_maps_impressions: number;
+      mobile_maps_impressions: number;
+      desktop_search_impressions: number;
+      mobile_search_impressions: number;
       maps_impressions: number;
       search_impressions: number;
       total_impressions: number;
       website_clicks: number;
       call_clicks: number;
       direction_requests: number;
+      total_actions: number;
+      action_rate_pct: number;
     };
     note?: string | null;
   };
@@ -251,9 +259,11 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         business_name: loc.title,
         location_name: locName,
         place_id: loc.metadata?.placeId || null,
+        storeCode: loc.storeCode,
         address: loc.address,
         category: loc.primaryCategory,
         totalReviews: (loc as any).totalReviews,
+        todayNewReviews: (loc as any).todayNewReviews,
         averageRating: (loc as any).averageRating,
         campaigns: [],
       });
@@ -1144,7 +1154,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
             {/* Audit Header */}
             <motion.div variants={staggerItem} className="card px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-sm font-bold text-slate-900">
-                {selectedProfile?.business_name} — Audit & Improvement Plan
+                {selectedProfile?.business_name} — Full Google Profile & SEO Report
               </div>
               <button
                 type="button"
@@ -1154,6 +1164,122 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 <Download className="w-3.5 h-3.5" />
                 <span>Export Report (.md)</span>
               </button>
+            </motion.div>
+
+            {/* Full Google Business Profile Details Card */}
+            {selectedProfile && (
+              <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Google Business Profile Details</h3>
+                    <p className="text-xs text-slate-600">Synced profile identity, rating, reviews, and location metadata</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1 tabular-nums">
+                      <Star className="w-3.5 h-3.5 text-amber-500 fill-current" />
+                      {(selectedProfile.averageRating ?? analysisData.audit.summary.own_rating ?? 0).toFixed(1)}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-bold tabular-nums">
+                      {(selectedProfile.totalReviews ?? analysisData.audit.summary.own_reviews ?? 0).toLocaleString()} Total Reviews
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-500 font-semibold">Profile Name</p>
+                    <p className="text-slate-900 font-bold mt-0.5">{selectedProfile.business_name}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-500 font-semibold">Category / Type</p>
+                    <p className="text-slate-900 font-bold mt-0.5">{selectedProfile.category || 'Google Business Profile'}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 sm:col-span-2">
+                    <p className="text-slate-500 font-semibold">Address</p>
+                    <p className="text-slate-900 font-semibold mt-0.5">{selectedProfile.address || 'Not specified'}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-500 font-semibold">Store Code / ID</p>
+                    <p className="text-slate-900 font-mono font-semibold mt-0.5 truncate">{selectedProfile.storeCode || '—'}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-500 font-semibold">Today New Reviews</p>
+                    <p className="text-emerald-700 font-bold mt-0.5 tabular-nums">+{selectedProfile.todayNewReviews ?? 0} today</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 sm:col-span-2">
+                    <p className="text-slate-500 font-semibold">GBP Resource Name</p>
+                    <p className="text-slate-800 font-mono mt-0.5 truncate">{selectedProfile.location_name || 'Custom Profile'}</p>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
+            {/* Full Google Performance Report (30 Days) */}
+            <motion.div variants={staggerItem} className="card p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Google Performance Report (Last 30 Days)</h3>
+                  <p className="text-xs text-slate-600">
+                    {analysisData.gbp_performance.connected
+                      ? 'Live Maps & Search Impressions and Customer Actions from Google Business Profile API'
+                      : analysisData.gbp_performance.note || 'Connect Google Business OAuth to load live 30-day Google Performance metrics.'}
+                  </p>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold ${
+                    analysisData.gbp_performance.connected
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-slate-100 text-slate-700 border border-slate-200'
+                  }`}
+                >
+                  {analysisData.gbp_performance.connected ? 'Live Google API' : 'OAuth Not Linked'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-slate-600 font-semibold">Maps Impressions</p>
+                  <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                    {analysisData.gbp_performance.metrics.maps_impressions.toLocaleString()}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    D: {analysisData.gbp_performance.metrics.desktop_maps_impressions.toLocaleString()} · M: {analysisData.gbp_performance.metrics.mobile_maps_impressions.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-slate-600 font-semibold">Search Impressions</p>
+                  <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                    {analysisData.gbp_performance.metrics.search_impressions.toLocaleString()}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    D: {analysisData.gbp_performance.metrics.desktop_search_impressions.toLocaleString()} · M: {analysisData.gbp_performance.metrics.mobile_search_impressions.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-slate-600 font-semibold">Website Clicks</p>
+                  <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
+                    {analysisData.gbp_performance.metrics.website_clicks.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-slate-600 font-semibold">Call Clicks</p>
+                  <p className="text-lg font-bold text-emerald-700 mt-1 tabular-nums">
+                    {analysisData.gbp_performance.metrics.call_clicks.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-slate-600 font-semibold">Directions</p>
+                  <p className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+                    {analysisData.gbp_performance.metrics.direction_requests.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-slate-600 font-semibold">Action Rate</p>
+                  <p className="text-lg font-bold text-indigo-700 mt-1 tabular-nums">
+                    {analysisData.gbp_performance.metrics.action_rate_pct}%
+                  </p>
+                </div>
+              </div>
             </motion.div>
 
             {/* 4 Health Cards */}

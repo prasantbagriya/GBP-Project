@@ -254,12 +254,18 @@ class MapRankController extends Controller
             'source' => 'none',
             'keywords' => [],
             'metrics' => [
+                'desktop_maps_impressions' => 0,
+                'mobile_maps_impressions' => 0,
+                'desktop_search_impressions' => 0,
+                'mobile_search_impressions' => 0,
                 'maps_impressions' => 0,
                 'search_impressions' => 0,
                 'total_impressions' => 0,
                 'website_clicks' => 0,
                 'call_clicks' => 0,
                 'direction_requests' => 0,
+                'total_actions' => 0,
+                'action_rate_pct' => 0,
             ],
             'note' => null,
         ];
@@ -370,14 +376,22 @@ class MapRankController extends Controller
 
                 $mapsImp = $sums['BUSINESS_IMPRESSIONS_DESKTOP_MAPS'] + $sums['BUSINESS_IMPRESSIONS_MOBILE_MAPS'];
                 $searchImp = $sums['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH'] + $sums['BUSINESS_IMPRESSIONS_MOBILE_SEARCH'];
+                $totalImp = $mapsImp + $searchImp;
+                $totalActions = $sums['WEBSITE_CLICKS'] + $sums['CALL_CLICKS'] + $sums['BUSINESS_DIRECTION_REQUESTS'];
 
                 $result['metrics'] = [
+                    'desktop_maps_impressions' => $sums['BUSINESS_IMPRESSIONS_DESKTOP_MAPS'],
+                    'mobile_maps_impressions' => $sums['BUSINESS_IMPRESSIONS_MOBILE_MAPS'],
+                    'desktop_search_impressions' => $sums['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH'],
+                    'mobile_search_impressions' => $sums['BUSINESS_IMPRESSIONS_MOBILE_SEARCH'],
                     'maps_impressions' => $mapsImp,
                     'search_impressions' => $searchImp,
-                    'total_impressions' => $mapsImp + $searchImp,
+                    'total_impressions' => $totalImp,
                     'website_clicks' => $sums['WEBSITE_CLICKS'],
                     'call_clicks' => $sums['CALL_CLICKS'],
                     'direction_requests' => $sums['BUSINESS_DIRECTION_REQUESTS'],
+                    'total_actions' => $totalActions,
+                    'action_rate_pct' => $totalImp > 0 ? round(($totalActions / $totalImp) * 100, 1) : 0,
                 ];
             }
         } catch (\Throwable $e) {
@@ -461,10 +475,10 @@ class MapRankController extends Controller
                     $zoneBuckets['West'][] = $effectiveRank;
                 }
 
-                if ($pt->matched_reviews && (! $ownReviews || $pt->matched_reviews > $ownReviews)) {
+                if ($knownReviews === null && $pt->matched_reviews && (! $ownReviews || $pt->matched_reviews > $ownReviews)) {
                     $ownReviews = $pt->matched_reviews;
                 }
-                if ($pt->matched_rating && (! $ownRating || $pt->matched_rating > $ownRating)) {
+                if ($knownRating === null && $pt->matched_rating && (! $ownRating || $pt->matched_rating > $ownRating)) {
                     $ownRating = $pt->matched_rating;
                 }
 

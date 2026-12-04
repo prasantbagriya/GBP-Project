@@ -992,10 +992,9 @@ export default function App() {
   }, [allTimeTotalReviews, reviews.length]);
 
   const responseRate = useMemo(() => {
-    const baseCount = totalRatingsCount > 0 ? totalRatingsCount : reviews.length;
-    if (baseCount === 0) return 100;
-    return Math.min(100, Math.round((repliedReviews.length / (reviews.length || 1)) * 100));
-  }, [reviews, repliedReviews, totalRatingsCount]);
+    if (reviews.length === 0) return 0;
+    return Math.min(100, Math.round((repliedReviews.length / reviews.length) * 100));
+  }, [reviews, repliedReviews]);
 
   const displayedReviews = useMemo(() => {
     let list = reviews;
@@ -2881,7 +2880,7 @@ export default function App() {
                   const peakDay = weeklyDayBreakdown.reduce((prev, curr) => (curr.total > prev.total ? curr : prev), weeklyDayBreakdown[0]);
                   const dailyAvg = (total7d / 7).toFixed(1);
                   const fiveStar7d = weeklyDayBreakdown.reduce((sum, d) => sum + d.fiveStars, 0);
-                  const fiveStarPct = total7d > 0 ? Math.round((fiveStar7d / total7d) * 100) : 100;
+                  const fiveStarPct = total7d > 0 ? Math.round((fiveStar7d / total7d) * 100) : 0;
 
                   return (
                     <div className="card p-4 sm:p-5 space-y-4 flex flex-col justify-between">

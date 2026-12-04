@@ -211,8 +211,8 @@ export const StarDistributionDonut: React.FC<StarDistributionDonutProps> = ({
                 />
               ))}
             </div>
-            <span className="text-[10px] text-slate-500 mt-0.5 font-bold">
-              {ratingsTotal.toLocaleString()} Reviews
+            <span className="text-[11px] text-slate-600 mt-0.5 font-bold">
+              {currentTotal.toLocaleString()} Reviews
             </span>
           </div>
         </div>
@@ -239,12 +239,12 @@ export const StarDistributionDonut: React.FC<StarDistributionDonutProps> = ({
                     style={{ width: `${Math.min(100, Math.max(0, tier.pct))}%` }} 
                   />
                 </div>
-                {/* Review count in place of percent */}
-                <div className="min-w-24 sm:min-w-28 text-right shrink-0">
-                  <span className={`px-2.5 py-1 rounded-md font-bold text-xs whitespace-nowrap inline-block ${
+                {/* Review count + accurate percentage */}
+                <div className="min-w-28 sm:min-w-32 text-right shrink-0">
+                  <span className={`px-2.5 py-1 rounded-md font-bold text-xs whitespace-nowrap inline-block tabular-nums ${
                     tier.count > 0 ? 'bg-slate-100 text-slate-900 border border-slate-200 shadow-2xs' : 'text-slate-400 bg-slate-50 border border-slate-100'
                   }`}>
-                    {tier.count.toLocaleString()} {tier.count === 1 ? 'Review' : 'Reviews'}
+                    {tier.count.toLocaleString()} ({tier.pct.toFixed(1)}%)
                   </span>
                 </div>
               </div>
