@@ -624,6 +624,177 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     URL.revokeObjectURL(url);
   };
 
+  const [downloadingMapPng, setDownloadingMapPng] = useState(false);
+
+  const handleDownloadMapImage = async () => {
+    if (!selectedCampaign || !activeScan || !streetMapData) return;
+    setDownloadingMapPng(true);
+    try {
+      const W = 1040;
+      const H = 820;
+      const HEADER_H = 104;
+      const FOOTER_H = 52;
+      const MAP_H = H - HEADER_H - FOOTER_H;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      // White card background
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, W, H);
+
+      // Header bar
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, W, HEADER_H);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 20px Inter, system-ui, sans-serif';
+      const bizName = selectedCampaign.business_name || selectedProfile?.business_name || 'Business Profile';
+      ctx.fillText(bizName, 28, 36);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 14px Inter, system-ui, sans-serif';
+      ctx.fillText(
+        `Keyword: "${selectedCampaign.keyword}"  ·  ${selectedCampaign.grid_size}×${selectedCampaign.grid_size} Grid (${selectedCampaign.radius_km} km)`,
+        28,
+        62
+      );
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px Inter, system-ui, sans-serif';
+      ctx.fillText(
+        `Avg Rank: ${activeScan.avg_rank !== null && activeScan.avg_rank !== undefined ? `#${activeScan.avg_rank}` : '—'}   |   Top 3 Pack: ${activeScan.top3_pct ?? '—'}%   |   SoLV: ${activeScan.solv_score ?? '—'}%   |   ${new Date().toLocaleDateString()}`,
+        28,
+        86
+      );
+
+      // Map area clip
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, HEADER_H, W, MAP_H);
+      ctx.clip();
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(0, HEADER_H, W, MAP_H);
+
+      const mapCenterX = W / 2;
+      const mapCenterY = HEADER_H + MAP_H / 2;
+
+      // Load and draw map tiles with CORS
+      const loadTile = (url: string): Promise<HTMLImageElement | null> =>
+        new Promise(resolve => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => resolve(img);
+          img.onerror = () => resolve(null);
+          img.src = url;
+        });
+
+      const loadedTiles = await Promise.all(
+        streetMapData.tiles.map(async t => ({
+          tile: t,
+          img: await loadTile(t.url),
+        }))
+      );
+
+      for (const { tile, img } of loadedTiles) {
+        if (img) {
+          ctx.drawImage(img, mapCenterX + tile.leftOffset, mapCenterY + tile.topOffset, TILE_SIZE, TILE_SIZE);
+        }
+      }
+
+      // Draw rank pins
+      const pts = activeScan.grid_points || [];
+      const pinRadius = activeScan.grid_size >= 7 ? 17 : 21;
+      for (const pt of pts) {
+        const px = lngToPixelX(pt.lng, streetMapData.zoom);
+        const py = latToPixelY(pt.lat, streetMapData.zoom);
+        const cx = mapCenterX + (px - streetMapData.centerX);
+        const cy = mapCenterY + (py - streetMapData.centerY);
+
+        const rank = pt.rank;
+        const fill =
+          rank === null || rank === undefined
+            ? '#64748b'
+            : rank <= 3
+              ? '#10b981'
+              : rank <= 10
+                ? '#f59e0b'
+                : '#ef4444';
+
+        // Drop shadow
+        ctx.beginPath();
+        ctx.arc(cx, cy + 2, pinRadius + 1, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+        ctx.fill();
+
+        // Pin circle
+        ctx.beginPath();
+        ctx.arc(cx, cy, pinRadius, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.lineWidth = pt.row_idx === centerCoordIndex && pt.col_idx === centerCoordIndex ? 3.5 : 2.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+
+        // Rank text
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${activeScan.grid_size >= 7 ? 12 : 13}px Inter, system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(rank !== null && rank !== undefined ? `${rank}` : '20+', cx, cy + 0.5);
+      }
+      ctx.restore();
+
+      // Footer legend
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, H - FOOTER_H, W, FOOTER_H);
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.moveTo(0, H - FOOTER_H);
+      ctx.lineTo(W, H - FOOTER_H);
+      ctx.stroke();
+
+      const legend = [
+        { label: '1–3 Top Pack', color: '#10b981' },
+        { label: '4–10 Mid', color: '#f59e0b' },
+        { label: '11–20 Low', color: '#ef4444' },
+        { label: '20+ Unranked', color: '#64748b' },
+      ];
+      let lx = 28;
+      const ly = H - FOOTER_H / 2;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      for (const item of legend) {
+        ctx.beginPath();
+        ctx.arc(lx + 6, ly, 6, 0, Math.PI * 2);
+        ctx.fillStyle = item.color;
+        ctx.fill();
+        ctx.fillStyle = '#334155';
+        ctx.font = '600 12px Inter, system-ui, sans-serif';
+        ctx.fillText(item.label, lx + 18, ly);
+        lx += 135;
+      }
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '11px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('© Esri · World Street Map · Prince Edu Hub MapRank Pro', W - 24, ly);
+
+      const slug = bizName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const kwSlug = (selectedCampaign.keyword || 'keyword').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const dataUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `${slug}-${kwSlug}-map-rank.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      setDownloadingMapPng(false);
+    }
+  };
+
   const handleDownloadGeoGridReport = () => {
     if (!selectedCampaign || !activeScan) return;
     const pts = activeScan.grid_points || [];
@@ -3150,6 +3321,19 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                       <span>Matrix</span>
                     </button>
                   </div>
+
+                  {activeScan && streetMapData && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadMapImage}
+                      disabled={downloadingMapPng}
+                      className="h-8 px-3 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      title="Download Keyword Map Rank Photo (.png)"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{downloadingMapPng ? 'Saving...' : 'Download Map (.png)'}</span>
+                    </button>
+                  )}
 
                   {activeScan && (
                     <button
