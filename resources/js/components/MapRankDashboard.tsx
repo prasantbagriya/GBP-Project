@@ -605,6 +605,180 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     }
   };
 
+  const escapeHtml = (value: unknown): string =>
+    String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const triggerFileDownload = (content: string, filename: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadGeoGridReport = () => {
+    if (!selectedCampaign || !activeScan) return;
+    const pts = activeScan.grid_points || [];
+    const size = selectedCampaign.grid_size || 5;
+    const bizName = selectedCampaign.business_name || selectedProfile?.business_name || 'Business Profile';
+    const slug = bizName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const kwSlug = (selectedCampaign.keyword || 'keyword').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+    const gridRowsHtml: string[] = [];
+    for (let r = 0; r < size; r++) {
+      const cells: string[] = [];
+      for (let c = 0; c < size; c++) {
+        const pt = pts.find(p => p.row_idx === r && p.col_idx === c);
+        const rank = pt?.rank;
+        const bg =
+          rank === null || rank === undefined
+            ? '#e2e8f0;color:#475569'
+            : rank <= 3
+              ? '#10b981;color:#ffffff'
+              : rank <= 10
+                ? '#f59e0b;color:#ffffff'
+                : '#ef4444;color:#ffffff';
+        cells.push(
+          `<td style="padding:10px;text-align:center;border-radius:8px;font-weight:700;background:${bg}">${
+            rank !== null && rank !== undefined ? `#${rank}` : '20+'
+          }</td>`
+        );
+      }
+      gridRowsHtml.push(`<tr>${cells.join('')}</tr>`);
+    }
+
+    const pinRowsHtml = pts
+      .map(
+        pt => `<tr>
+          <td>(${pt.row_idx}, ${pt.col_idx})</td>
+          <td>${Number(pt.lat).toFixed(5)}, ${Number(pt.lng).toFixed(5)}</td>
+          <td><strong>${pt.rank !== null && pt.rank !== undefined ? `#${pt.rank}` : '20+'}</strong></td>
+          <td>${escapeHtml(pt.competitors?.[0]?.title || '—')}</td>
+        </tr>`
+      )
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Geo-Grid Detail Report — ${escapeHtml(bizName)}</title>
+<style>
+  body{font-family:Inter,system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:24px;}
+  .wrap{max-width:960px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:28px;}
+  .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:1px solid #e2e8f0;padding-bottom:16px;margin-bottom:20px;}
+  .btn{background:#4f46e5;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:12px;font-weight:600;cursor:pointer;}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:22px;}
+  .kpi{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;}
+  .kpi label{font-size:11px;color:#64748b;display:block;margin-bottom:4px;}
+  .kpi strong{font-size:20px;color:#0f172a;}
+  table.data{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px;}
+  table.data th,table.data td{border:1px solid #e2e8f0;padding:7px 10px;text-align:left;}
+  table.data th{background:#f1f5f9;font-weight:600;}
+  table.matrix{border-spacing:6px;border-collapse:separate;margin:12px 0 22px;}
+  @media print{.btn{display:none;}body{background:#fff;padding:0;}.wrap{border:none;}}
+</style></head><body><div class="wrap">
+  <div class="top">
+    <div>
+      <h1 style="margin:0;font-size:20px;">Geo-Grid Rank Detail Report</h1>
+      <p style="margin:4px 0 0;font-size:13px;color:#475569;"><strong>${escapeHtml(bizName)}</strong> · Keyword: <strong>${escapeHtml(selectedCampaign.keyword)}</strong> · ${size}×${size} Grid (${selectedCampaign.radius_km} km)</p>
+      <p style="margin:2px 0 0;font-size:11px;color:#64748b;">Scan Date: ${escapeHtml(activeScan.completed_at ? new Date(activeScan.completed_at).toLocaleString() : new Date().toLocaleString())}</p>
+    </div>
+    <button class="btn" onclick="window.print()">Print / Save PDF</button>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><label>Average Rank</label><strong>${activeScan.avg_rank !== null && activeScan.avg_rank !== undefined ? `#${activeScan.avg_rank}` : '—'}</strong></div>
+    <div class="kpi"><label>Top 3 Pack %</label><strong>${activeScan.top3_pct !== null && activeScan.top3_pct !== undefined ? `${activeScan.top3_pct}%` : '—'}</strong></div>
+    <div class="kpi"><label>Share of Voice (SoLV)</label><strong>${activeScan.solv_score !== null && activeScan.solv_score !== undefined ? `${activeScan.solv_score}%` : '—'}</strong></div>
+    <div class="kpi"><label>Grid Pins</label><strong>${pts.length}</strong></div>
+  </div>
+  <h2 style="font-size:15px;margin:0 0 8px;">Rank Matrix</h2>
+  <table class="matrix">${gridRowsHtml.join('')}</table>
+  <h2 style="font-size:15px;margin:16px 0 6px;">Pin-by-Pin Breakdown</h2>
+  <table class="data"><thead><tr><th>Grid (Row, Col)</th><th>Coordinates</th><th>Your Rank</th><th>#1 Competitor</th></tr></thead><tbody>${pinRowsHtml}</tbody></table>
+</div></body></html>`;
+
+    triggerFileDownload(html, `${slug}-${kwSlug}-geo-grid-report.html`, 'text/html;charset=utf-8');
+  };
+
+  const handleDownloadDetailHtmlReport = () => {
+    if (!analysisData || !selectedProfile) return;
+    const { audit, gbp_performance } = analysisData;
+    const slug = selectedProfile.business_name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const kwRows = (audit.keyword_performance || [])
+      .map(
+        k => `<tr>
+          <td><strong>${escapeHtml(k.keyword)}</strong></td>
+          <td>${k.avg_rank !== null && k.avg_rank !== undefined ? `#${k.avg_rank}` : '—'}</td>
+          <td>${k.top3_pct !== null && k.top3_pct !== undefined ? `${k.top3_pct}%` : '—'}</td>
+          <td>${k.solv_score !== null && k.solv_score !== undefined ? `${k.solv_score}%` : '—'}</td>
+          <td>${escapeHtml(k.status)}</td>
+        </tr>`
+      )
+      .join('');
+    const searchKwRows = (gbp_performance?.keywords || [])
+      .slice(0, 20)
+      .map((k, idx) => `<tr><td>${idx + 1}</td><td>${escapeHtml(k.keyword)}</td><td>${Number(k.impressions || 0).toLocaleString()}</td></tr>`)
+      .join('');
+    const planRows = (audit.improvement_plan || [])
+      .map(p => `<li><strong>[${escapeHtml(p.priority)}] ${escapeHtml(p.title)}</strong> (${escapeHtml(p.impact)}): ${escapeHtml(p.detail)}</li>`)
+      .join('');
+    const recRows = (analysisData.top_recommendations || [])
+      .map(r => `<li><strong>[${escapeHtml(r.status.toUpperCase())}] ${escapeHtml(r.title)}</strong>: ${escapeHtml(r.detail)}</li>`)
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Profile Detail Report — ${escapeHtml(selectedProfile.business_name)}</title>
+<style>
+  body{font-family:Inter,system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:24px;}
+  .wrap{max-width:980px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:28px;}
+  .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:1px solid #e2e8f0;padding-bottom:16px;margin-bottom:20px;}
+  .btn{background:#4f46e5;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:12px;font-weight:600;cursor:pointer;}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px;}
+  .kpi{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;}
+  .kpi label{font-size:11px;color:#64748b;display:block;margin-bottom:4px;}
+  .kpi strong{font-size:19px;}
+  h2{font-size:15px;margin:20px 0 8px;border-bottom:1px solid #f1f5f9;padding-bottom:4px;}
+  table{width:100%;border-collapse:collapse;font-size:12px;}
+  th,td{border:1px solid #e2e8f0;padding:7px 10px;text-align:left;}
+  th{background:#f1f5f9;font-weight:600;}
+  ul{padding-left:18px;font-size:12.5px;line-height:1.6;}
+  @media print{.btn{display:none;}body{background:#fff;padding:0;}.wrap{border:none;}}
+</style></head><body><div class="wrap">
+  <div class="top">
+    <div>
+      <h1 style="margin:0;font-size:20px;">GBP Profile Detail Report</h1>
+      <p style="margin:4px 0 0;font-size:13px;color:#475569;"><strong>${escapeHtml(selectedProfile.business_name)}</strong> · ${escapeHtml(selectedProfile.category || '')} · ${escapeHtml(selectedProfile.address || '')}</p>
+      <p style="margin:2px 0 0;font-size:11px;color:#64748b;">Generated: ${escapeHtml(new Date().toLocaleString())} · Range: ${escapeHtml(gbp_performance?.period_label || gbp_performance?.period || 'Selected Range')}</p>
+    </div>
+    <button class="btn" onclick="window.print()">Print / Save PDF</button>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><label>SEO Health Score</label><strong>${audit.summary.health_score}/100</strong></div>
+    <div class="kpi"><label>Avg Grid Rank</label><strong>${audit.summary.avg_rank ? `#${audit.summary.avg_rank}` : 'N/A'}</strong></div>
+    <div class="kpi"><label>Local 3-Pack %</label><strong>${audit.summary.top3_pct ?? 'N/A'}%</strong></div>
+    <div class="kpi"><label>Reviews & Rating</label><strong>${audit.summary.own_reviews ?? 'N/A'} (${audit.summary.own_rating ?? 'N/A'}★)</strong></div>
+  </div>
+  ${gbp_performance?.connected ? `<div class="kpis">
+    <div class="kpi"><label>Interactions</label><strong>${Number(gbp_performance.metrics?.total_actions || 0).toLocaleString()}</strong></div>
+    <div class="kpi"><label>Profile Views</label><strong>${Number(gbp_performance.metrics?.total_impressions || 0).toLocaleString()}</strong></div>
+    <div class="kpi"><label>Calls</label><strong>${Number(gbp_performance.metrics?.call_clicks || 0).toLocaleString()}</strong></div>
+    <div class="kpi"><label>Directions + Website</label><strong>${Number((gbp_performance.metrics?.direction_requests || 0) + (gbp_performance.metrics?.website_clicks || 0)).toLocaleString()}</strong></div>
+  </div>` : ''}
+  ${recRows ? `<h2>Top Recommendations</h2><ul>${recRows}</ul>` : ''}
+  ${searchKwRows ? `<h2>Top Google Search Keywords</h2><table><thead><tr><th>#</th><th>Keyword</th><th>Impressions</th></tr></thead><tbody>${searchKwRows}</tbody></table>` : ''}
+  ${kwRows ? `<h2>Tracked Keywords Performance</h2><table><thead><tr><th>Keyword</th><th>Avg Rank</th><th>Top 3 %</th><th>SoLV %</th><th>Status</th></tr></thead><tbody>${kwRows}</tbody></table>` : ''}
+  ${planRows ? `<h2>Improvement Plan</h2><ul>${planRows}</ul>` : ''}
+</div></body></html>`;
+
+    triggerFileDownload(html, `${slug}-detail-report.html`, 'text/html;charset=utf-8');
+  };
+
   const handleExportAnalysisReport = () => {
     if (!analysisData || !selectedProfile) return;
     const { audit, gbp_performance } = analysisData;
@@ -1354,14 +1528,24 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                 </span>
               </div>
               {auditSubTab === 'single' && (
-                <button
-                  type="button"
-                  onClick={handleExportAnalysisReport}
-                  className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export Report (.md)</span>
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleDownloadDetailHtmlReport}
+                    className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Detail Report</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportAnalysisReport}
+                    className="h-8 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export (.md)</span>
+                  </button>
+                </div>
               )}
             </motion.div>
 
@@ -2966,6 +3150,18 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                       <span>Matrix</span>
                     </button>
                   </div>
+
+                  {activeScan && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadGeoGridReport}
+                      className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      title="Download Geo-Grid Detail Report (HTML / Printable PDF)"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Report</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
