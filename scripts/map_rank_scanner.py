@@ -18,6 +18,29 @@ def normalize_text(value: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", (value or "").lower())).strip()
 
 
+BRANCH_QUALIFIERS = {
+    "prime",
+    "brainy",
+    "piprali",
+    "palwas",
+    "jaipur",
+    "sikar",
+    "cbse",
+    "rbse",
+    "nda",
+    "upsc",
+    "sainik",
+    "hospital",
+    "medical",
+    "nursing",
+    "guest",
+    "lotus",
+    "floreto",
+    "college",
+    "residential",
+}
+
+
 def matches_target(title: str, url: str, target_name: str, place_id: Optional[str]) -> bool:
     if place_id and place_id.strip() and place_id.strip() in (url or ""):
         return True
@@ -27,13 +50,29 @@ def matches_target(title: str, url: str, target_name: str, place_id: Optional[st
     if not norm_title or not norm_target:
         return False
 
-    if norm_target in norm_title or norm_title in norm_target:
+    if norm_title == norm_target:
+        return True
+
+    title_tokens = set(norm_title.split())
+    target_tokens = set(norm_target.split())
+
+    # Reject immediately if target specifies a branch/campus/city qualifier that conflicts with title
+    target_quals = target_tokens & BRANCH_QUALIFIERS
+    title_quals = title_tokens & BRANCH_QUALIFIERS
+    if target_quals and title_quals and not target_quals.issubset(title_quals):
+        return False
+    if target_quals and not title_quals and len(target_tokens) >= 3:
+        # e.g. target="PCP Jaipur" must not match generic "PCP" if qualifier is missing
+        if not (target_quals <= {"sikar"}):
+            return False
+
+    if norm_target in norm_title or (len(norm_title) >= 6 and norm_title in norm_target and not (target_quals - title_quals)):
         return True
 
     target_words = [w for w in norm_target.split() if len(w) > 2]
     if len(target_words) >= 2:
-        matched_words = sum(1 for w in target_words if w in norm_title)
-        if matched_words >= max(2, int(len(target_words) * 0.7)):
+        matched_words = sum(1 for w in target_words if w in title_tokens)
+        if matched_words >= max(2, int(len(target_words) * 0.8)):
             return True
 
     return False
@@ -110,6 +149,10 @@ def extract_results_from_page(page) -> List[Dict[str, Any]]:
 def scan_point(page, keyword: str, target_name: str, place_id: Optional[str], point: Dict[str, Any]) -> Dict[str, Any]:
     lat = float(point["lat"])
     lng = float(point["lng"])
+    try:
+        page.context.set_geolocation({"latitude": lat, "longitude": lng})
+    except Exception:
+        pass
     encoded_kw = urllib.parse.quote_plus(keyword)
     url = f"https://www.google.com/maps/search/{encoded_kw}/@{lat:.7f},{lng:.7f},15z?hl=en"
 
@@ -214,6 +257,7 @@ def main() -> int:
             context = browser.new_context(
                 locale="en-US",
                 viewport={"width": 1280, "height": 900},
+                permissions=["geolocation"],
                 user_agent=(
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
