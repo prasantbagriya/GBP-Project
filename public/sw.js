@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gbp-sync-v3';
+const CACHE_NAME = 'gbp-sync-v4';
 const PRECACHE_URLS = [
   '/',
   '/login',
@@ -32,8 +32,9 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
 
-  // Never cache API, OAuth or upload mutations
+  // Never intercept cross-origin requests (e.g. Esri tiles, Google, Meta) or API/OAuth mutations
   if (
+    url.origin !== self.location.origin ||
     request.method !== 'GET' ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/auth/') ||

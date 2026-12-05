@@ -803,7 +803,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
       const loadTile = async (url: string): Promise<HTMLImageElement | null> => {
         try {
-          const res = await fetch(url, { mode: 'cors' });
+          const res = await fetch(url, { mode: 'cors', cache: 'no-store' });
           if (!res.ok) return null;
           const blob = await res.blob();
           const objUrl = URL.createObjectURL(blob);
@@ -1014,7 +1014,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       const slug = bizName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
       const kwSlug = (selectedCampaign.keyword || 'keyword').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
       const pngBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!pngBlob) {
+      if (!pngBlob || pngBlob.size === 0) {
         alert('Could not generate PNG image. Please try again.');
         return;
       }
@@ -1022,10 +1022,14 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       const a = document.createElement('a');
       a.href = blobUrl;
       a.download = `${slug}-${kwSlug}-map-rank.png`;
+      a.rel = 'noopener';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      console.error('Map PNG export error:', err);
+      alert('Could not generate PNG image. Please refresh the page and try again.');
     } finally {
       setDownloadingMapPng(false);
     }
