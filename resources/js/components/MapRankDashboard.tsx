@@ -651,16 +651,17 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       if (!ctx) return;
 
       const roundRectPath = (x: number, y: number, w: number, h: number, r: number) => {
+        const rad = Math.max(0, Math.min(r, w / 2, h / 2));
         ctx.beginPath();
-        ctx.moveTo(x + r, y);
-        ctx.lineTo(x + w - r, y);
-        ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-        ctx.lineTo(x + w, y + h - r);
-        ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-        ctx.lineTo(x + r, y + h);
-        ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-        ctx.lineTo(x, y + r);
-        ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.moveTo(x + rad, y);
+        ctx.lineTo(x + w - rad, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+        ctx.lineTo(x + w, y + h - rad);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+        ctx.lineTo(x + rad, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+        ctx.lineTo(x, y + rad);
+        ctx.quadraticCurveTo(x, y, x + rad, y);
         ctx.closePath();
       };
 
@@ -978,7 +979,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         let cyRow = RIGHT_Y + 138;
         const rowH = 48;
         comps.forEach(comp => {
-          const own = isOwnBusiness(comp.title);
+          const compTitle = String(comp.title || 'Unknown');
+          const own = isOwnBusiness(compTitle);
           drawCard(
             RIGHT_X + 16,
             cyRow,
@@ -995,7 +997,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
           ctx.fillStyle = '#0f172a';
           ctx.font = own ? 'bold 12.5px Inter, system-ui, sans-serif' : '600 12.5px Inter, system-ui, sans-serif';
-          drawTruncatedText(own ? `${comp.title} (YOU)` : comp.title, RIGHT_X + 60, cyRow + 21, RIGHT_W - 190);
+          drawTruncatedText(own ? `${compTitle} (YOU)` : compTitle, RIGHT_X + 60, cyRow + 21, RIGHT_W - 190);
 
           if (comp.rating) {
             ctx.fillStyle = '#0f172a';
