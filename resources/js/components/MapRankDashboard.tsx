@@ -801,14 +801,28 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       const mapCenterX = innerMapX + innerMapW / 2;
       const mapCenterY = innerMapY + innerMapH / 2;
 
-      const loadTile = (url: string): Promise<HTMLImageElement | null> =>
-        new Promise(resolve => {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => resolve(img);
-          img.onerror = () => resolve(null);
-          img.src = url;
-        });
+      const loadTile = async (url: string): Promise<HTMLImageElement | null> => {
+        try {
+          const res = await fetch(url, { mode: 'cors' });
+          if (!res.ok) return null;
+          const blob = await res.blob();
+          const objUrl = URL.createObjectURL(blob);
+          return await new Promise(resolve => {
+            const img = new Image();
+            img.onload = () => {
+              URL.revokeObjectURL(objUrl);
+              resolve(img);
+            };
+            img.onerror = () => {
+              URL.revokeObjectURL(objUrl);
+              resolve(null);
+            };
+            img.src = objUrl;
+          });
+        } catch {
+          return null;
+        }
+      };
 
       const loadedTiles = await Promise.all(
         streetMapData.tiles.map(async t => ({
@@ -997,15 +1011,21 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         });
       }
 
-      const slug = bizName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      const kwSlug = (selectedCampaign.keyword || 'keyword').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      const dataUrl = canvas.toDataURL('image/png');
+      const slug = bizName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      const kwSlug = (selectedCampaign.keyword || 'keyword').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      const pngBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!pngBlob) {
+        alert('Could not generate PNG image. Please try again.');
+        return;
+      }
+      const blobUrl = URL.createObjectURL(pngBlob);
       const a = document.createElement('a');
-      a.href = dataUrl;
+      a.href = blobUrl;
       a.download = `${slug}-${kwSlug}-map-rank.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
     } finally {
       setDownloadingMapPng(false);
     }
