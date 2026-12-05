@@ -630,11 +630,19 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     if (!selectedCampaign || !activeScan || !streetMapData) return;
     setDownloadingMapPng(true);
     try {
-      const W = 1040;
-      const H = 820;
-      const HEADER_H = 104;
-      const FOOTER_H = 52;
-      const MAP_H = H - HEADER_H - FOOTER_H;
+      const W = 1400;
+      const H = 860;
+      const PAD = 24;
+      const TOP_BAR_H = 64;
+      const KPI_H = 92;
+      const MAP_X = PAD;
+      const MAP_Y = TOP_BAR_H + KPI_H + 28;
+      const MAP_W = 760;
+      const MAP_H = 560;
+      const RIGHT_X = MAP_X + MAP_W + 20;
+      const RIGHT_W = W - RIGHT_X - PAD;
+      const RIGHT_Y = MAP_Y;
+      const RIGHT_H = MAP_H + 56;
 
       const canvas = document.createElement('canvas');
       canvas.width = W;
@@ -642,45 +650,157 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // White card background
-      ctx.fillStyle = '#ffffff';
+      const roundRectPath = (x: number, y: number, w: number, h: number, r: number) => {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.lineTo(x + w - r, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+        ctx.lineTo(x + w, y + h - r);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        ctx.lineTo(x + r, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+        ctx.lineTo(x, y + r);
+        ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.closePath();
+      };
+
+      const drawCard = (x: number, y: number, w: number, h: number, fill = '#ffffff', stroke = '#e2e8f0', radius = 12) => {
+        roundRectPath(x, y, w, h, radius);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        if (stroke) {
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = stroke;
+          ctx.stroke();
+        }
+      };
+
+      const drawTruncatedText = (text: string, x: number, y: number, maxW: number) => {
+        if (ctx.measureText(text).width <= maxW) {
+          ctx.fillText(text, x, y);
+          return;
+        }
+        let t = text;
+        while (t.length > 3 && ctx.measureText(`${t}…`).width > maxW) {
+          t = t.slice(0, -1);
+        }
+        ctx.fillText(`${t}…`, x, y);
+      };
+
+      // Canvas background
+      ctx.fillStyle = '#f8fafc';
       ctx.fillRect(0, 0, W, H);
 
-      // Header bar
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(0, 0, W, HEADER_H);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 20px Inter, system-ui, sans-serif';
       const bizName = selectedCampaign.business_name || selectedProfile?.business_name || 'Business Profile';
-      ctx.fillText(bizName, 28, 36);
+      const scanDate = activeScan.completed_at
+        ? new Date(activeScan.completed_at).toLocaleDateString()
+        : new Date().toLocaleDateString();
 
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '600 14px Inter, system-ui, sans-serif';
-      ctx.fillText(
-        `Keyword: "${selectedCampaign.keyword}"  ·  ${selectedCampaign.grid_size}×${selectedCampaign.grid_size} Grid (${selectedCampaign.radius_km} km)`,
-        28,
-        62
-      );
+      // Top Header Bar
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, W, TOP_BAR_H);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 19px Inter, system-ui, sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillText(bizName, PAD, 24);
+
       ctx.fillStyle = '#94a3b8';
-      ctx.font = '12px Inter, system-ui, sans-serif';
-      ctx.fillText(
-        `Avg Rank: ${activeScan.avg_rank !== null && activeScan.avg_rank !== undefined ? `#${activeScan.avg_rank}` : '—'}   |   Top 3 Pack: ${activeScan.top3_pct ?? '—'}%   |   SoLV: ${activeScan.solv_score ?? '—'}%   |   ${new Date().toLocaleDateString()}`,
-        28,
-        86
-      );
+      ctx.font = '500 12px Inter, system-ui, sans-serif';
+      ctx.fillText(`MapRank Pro · Geo-Grid Report · ${scanDate}`, PAD, 46);
 
-      // Map area clip
+      // Keyword Pill in top-right of header
+      const kwLabel = `Keyword: ${selectedCampaign.keyword}`;
+      ctx.font = 'bold 13px Inter, system-ui, sans-serif';
+      const kwTextW = Math.min(520, ctx.measureText(kwLabel).width);
+      const pillW = kwTextW + 28;
+      drawCard(W - PAD - pillW, 14, pillW, 36, '#4f46e5', '#6366f1', 8);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'left';
+      drawTruncatedText(kwLabel, W - PAD - pillW + 14, 32, 500);
+
+      // 4 KPI Cards Row
+      const kpiGap = 14;
+      const kpiW = (W - PAD * 2 - kpiGap * 3) / 4;
+      const kpiY = TOP_BAR_H + 14;
+      const kpis = [
+        {
+          label: 'Average Rank',
+          value: activeScan.avg_rank !== null && activeScan.avg_rank !== undefined ? `#${activeScan.avg_rank}` : '—',
+          sub: `Across ${selectedCampaign.grid_size * selectedCampaign.grid_size} pins`,
+          valColor: '#0f172a',
+          barPct: null as number | null,
+          barColor: '',
+        },
+        {
+          label: 'Top 3 Pack %',
+          value: activeScan.top3_pct !== null && activeScan.top3_pct !== undefined ? `${activeScan.top3_pct}%` : '—',
+          sub: '',
+          valColor: '#047857',
+          barPct: Number(activeScan.top3_pct || 0),
+          barColor: '#10b981',
+        },
+        {
+          label: 'Share of Voice',
+          value: activeScan.solv_score !== null && activeScan.solv_score !== undefined ? `${activeScan.solv_score}%` : '—',
+          sub: '',
+          valColor: '#4338ca',
+          barPct: Number(activeScan.solv_score || 0),
+          barColor: '#4f46e5',
+        },
+        {
+          label: 'Grid Coverage',
+          value: `${selectedCampaign.grid_size}×${selectedCampaign.grid_size}`,
+          sub: `${selectedCampaign.radius_km} km radius`,
+          valColor: '#0f172a',
+          barPct: null as number | null,
+          barColor: '',
+        },
+      ];
+
+      kpis.forEach((k, i) => {
+        const kx = PAD + i * (kpiW + kpiGap);
+        drawCard(kx, kpiY, kpiW, KPI_H, '#ffffff', '#e2e8f0', 12);
+        ctx.fillStyle = '#475569';
+        ctx.font = '600 12px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(k.label, kx + 16, kpiY + 20);
+
+        ctx.fillStyle = k.valColor;
+        ctx.font = 'bold 24px Inter, system-ui, sans-serif';
+        ctx.fillText(k.value, kx + 16, kpiY + 49);
+
+        if (k.barPct !== null) {
+          drawCard(kx + 16, kpiY + 70, kpiW - 32, 6, '#f1f5f9', '', 3);
+          const fillW = Math.max(0, Math.min(1, k.barPct / 100)) * (kpiW - 32);
+          if (fillW > 0) {
+            drawCard(kx + 16, kpiY + 70, fillW, 6, k.barColor, '', 3);
+          }
+        } else if (k.sub) {
+          ctx.fillStyle = '#64748b';
+          ctx.font = '12px Inter, system-ui, sans-serif';
+          ctx.fillText(k.sub, kx + 16, kpiY + 73);
+        }
+      });
+
+      // Left Map Card Container
+      drawCard(MAP_X, MAP_Y, MAP_W, MAP_H + 56, '#ffffff', '#e2e8f0', 12);
+
+      // Map Viewport Clip
+      const innerMapX = MAP_X + 12;
+      const innerMapY = MAP_Y + 12;
+      const innerMapW = MAP_W - 24;
+      const innerMapH = MAP_H - 12;
+
       ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, HEADER_H, W, MAP_H);
+      roundRectPath(innerMapX, innerMapY, innerMapW, innerMapH, 10);
       ctx.clip();
       ctx.fillStyle = '#f1f5f9';
-      ctx.fillRect(0, HEADER_H, W, MAP_H);
+      ctx.fillRect(innerMapX, innerMapY, innerMapW, innerMapH);
 
-      const mapCenterX = W / 2;
-      const mapCenterY = HEADER_H + MAP_H / 2;
+      const mapCenterX = innerMapX + innerMapW / 2;
+      const mapCenterY = innerMapY + innerMapH / 2;
 
-      // Load and draw map tiles with CORS
       const loadTile = (url: string): Promise<HTMLImageElement | null> =>
         new Promise(resolve => {
           const img = new Image();
@@ -705,7 +825,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
       // Draw rank pins
       const pts = activeScan.grid_points || [];
-      const pinRadius = activeScan.grid_size >= 7 ? 17 : 21;
+      const pinRadius = activeScan.grid_size >= 7 ? 15 : 19;
       for (const pt of pts) {
         const px = lngToPixelX(pt.lng, streetMapData.zoom);
         const py = latToPixelY(pt.lat, streetMapData.zoom);
@@ -715,71 +835,167 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
         const rank = pt.rank;
         const fill =
           rank === null || rank === undefined
-            ? '#64748b'
+            ? '#e11d48'
             : rank <= 3
-              ? '#10b981'
+              ? '#059669'
               : rank <= 10
                 ? '#f59e0b'
-                : '#ef4444';
+                : '#f97316';
 
-        // Drop shadow
         ctx.beginPath();
         ctx.arc(cx, cy + 2, pinRadius + 1, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
         ctx.fill();
 
-        // Pin circle
+        const isCenter = pt.row_idx === centerCoordIndex && pt.col_idx === centerCoordIndex;
         ctx.beginPath();
         ctx.arc(cx, cy, pinRadius, 0, Math.PI * 2);
         ctx.fillStyle = fill;
         ctx.fill();
-        ctx.lineWidth = pt.row_idx === centerCoordIndex && pt.col_idx === centerCoordIndex ? 3.5 : 2.5;
-        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = isCenter ? 3.5 : 2.5;
+        ctx.strokeStyle = isCenter ? '#4f46e5' : '#ffffff';
         ctx.stroke();
 
-        // Rank text
         ctx.fillStyle = '#ffffff';
-        ctx.font = `bold ${activeScan.grid_size >= 7 ? 12 : 13}px Inter, system-ui, sans-serif`;
+        ctx.font = `bold ${activeScan.grid_size >= 7 ? 11 : 12}px Inter, system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(rank !== null && rank !== undefined ? `${rank}` : '20+', cx, cy + 0.5);
+
+        if (isCenter) {
+          drawCard(cx - 24, cy + pinRadius + 3, 48, 15, '#0f172a', '', 4);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 9px Inter, system-ui, sans-serif';
+          ctx.fillText('CENTER', cx, cy + pinRadius + 10.5);
+        }
       }
+
+      // Top-left map badge
+      drawCard(innerMapX + 12, innerMapY + 12, 118, 26, 'rgba(255,255,255,0.95)', '#e2e8f0', 7);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 11px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${selectedCampaign.grid_size}×${selectedCampaign.grid_size} · ${selectedCampaign.radius_km} km`, innerMapX + 71, innerMapY + 25);
+
       ctx.restore();
 
-      // Footer legend
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(0, H - FOOTER_H, W, FOOTER_H);
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.beginPath();
-      ctx.moveTo(0, H - FOOTER_H);
-      ctx.lineTo(W, H - FOOTER_H);
-      ctx.stroke();
-
+      // Map Legend below inner map
       const legend = [
-        { label: '1–3 Top Pack', color: '#10b981' },
-        { label: '4–10 Mid', color: '#f59e0b' },
-        { label: '11–20 Low', color: '#ef4444' },
-        { label: '20+ Unranked', color: '#64748b' },
+        { label: '#1–3 (Top Pack)', color: '#059669' },
+        { label: '#4–10', color: '#f59e0b' },
+        { label: '#11–20', color: '#f97316' },
+        { label: '21+ (Unranked)', color: '#e11d48' },
       ];
-      let lx = 28;
-      const ly = H - FOOTER_H / 2;
+      let lx = MAP_X + 20;
+      const ly = MAP_Y + MAP_H + 28;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
       for (const item of legend) {
         ctx.beginPath();
-        ctx.arc(lx + 6, ly, 6, 0, Math.PI * 2);
+        ctx.arc(lx + 6, ly, 5.5, 0, Math.PI * 2);
         ctx.fillStyle = item.color;
         ctx.fill();
         ctx.fillStyle = '#334155';
         ctx.font = '600 12px Inter, system-ui, sans-serif';
-        ctx.fillText(item.label, lx + 18, ly);
-        lx += 135;
+        ctx.fillText(item.label, lx + 17, ly);
+        lx += ctx.measureText(item.label).width + 36;
       }
-
       ctx.fillStyle = '#64748b';
       ctx.font = '11px Inter, system-ui, sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText('© Esri · World Street Map · Prince Edu Hub MapRank Pro', W - 24, ly);
+      ctx.fillText('© Esri · World Street Map', MAP_X + MAP_W - 14, ly);
+
+      // Right Panel: Selected Pin & Competitors at this Pin
+      drawCard(RIGHT_X, RIGHT_Y, RIGHT_W, RIGHT_H, '#ffffff', '#e2e8f0', 12);
+      const inspectPt =
+        selectedPoint ||
+        pts.find(p => p.row_idx === centerCoordIndex && p.col_idx === centerCoordIndex) ||
+        pts[0];
+
+      if (inspectPt) {
+        const isCenterInspect = inspectPt.row_idx === centerCoordIndex && inspectPt.col_idx === centerCoordIndex;
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 14px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(
+          `Pin (${inspectPt.row_idx + 1}, ${inspectPt.col_idx + 1})${isCenterInspect ? ' · Center' : ''}`,
+          RIGHT_X + 18,
+          RIGHT_Y + 26
+        );
+        ctx.fillStyle = '#64748b';
+        ctx.font = '11px Inter, system-ui, sans-serif';
+        ctx.fillText(`${Number(inspectPt.lat).toFixed(5)}, ${Number(inspectPt.lng).toFixed(5)}`, RIGHT_X + 18, RIGHT_Y + 45);
+
+        // Rank badge on top right
+        const pinRankStr = inspectPt.rank !== null && inspectPt.rank !== undefined ? `Rank #${inspectPt.rank}` : 'Unranked';
+        drawCard(RIGHT_X + RIGHT_W - 102, RIGHT_Y + 16, 84, 28, '#059669', '', 7);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 12px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(pinRankStr, RIGHT_X + RIGHT_W - 60, RIGHT_Y + 30);
+
+        // Own business summary bar
+        const ownComp = (inspectPt.competitors || []).find(c => isOwnBusiness(c.title));
+        const ownRatingVal = ownComp?.rating ?? analysisData?.audit?.summary?.own_rating;
+        const ownReviewsVal = ownComp?.reviews ?? analysisData?.audit?.summary?.own_reviews;
+        drawCard(RIGHT_X + 16, RIGHT_Y + 62, RIGHT_W - 32, 38, '#ecfdf5', '#a7f3d0', 8);
+        ctx.fillStyle = '#065f46';
+        ctx.font = 'bold 12px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        drawTruncatedText(bizName, RIGHT_X + 28, RIGHT_Y + 81, RIGHT_W - 150);
+        if (ownRatingVal) {
+          ctx.fillStyle = '#b45309';
+          ctx.font = 'bold 12px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(
+            `★ ${ownRatingVal}${ownReviewsVal ? ` (${Number(ownReviewsVal).toLocaleString()})` : ''}`,
+            RIGHT_X + RIGHT_W - 28,
+            RIGHT_Y + 81
+          );
+        }
+
+        // Competitors at this Pin heading
+        ctx.fillStyle = '#334155';
+        ctx.font = 'bold 12px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('Competitors at this Pin', RIGHT_X + 18, RIGHT_Y + 122);
+
+        const comps = (inspectPt.competitors || []).slice(0, 9);
+        let cyRow = RIGHT_Y + 138;
+        const rowH = 48;
+        comps.forEach(comp => {
+          const own = isOwnBusiness(comp.title);
+          drawCard(
+            RIGHT_X + 16,
+            cyRow,
+            RIGHT_W - 32,
+            rowH - 6,
+            own ? '#eef2ff' : '#ffffff',
+            own ? '#a5b4fc' : '#e2e8f0',
+            8
+          );
+          ctx.fillStyle = own ? '#4338ca' : '#64748b';
+          ctx.font = 'bold 12px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(`#${comp.rank}`, RIGHT_X + 28, cyRow + 21);
+
+          ctx.fillStyle = '#0f172a';
+          ctx.font = own ? 'bold 12.5px Inter, system-ui, sans-serif' : '600 12.5px Inter, system-ui, sans-serif';
+          drawTruncatedText(own ? `${comp.title} (YOU)` : comp.title, RIGHT_X + 60, cyRow + 21, RIGHT_W - 190);
+
+          if (comp.rating) {
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 11.5px Inter, system-ui, sans-serif';
+            ctx.textAlign = 'right';
+            ctx.fillText(
+              `★ ${comp.rating}${comp.reviews ? ` (${comp.reviews.toLocaleString()})` : ''}`,
+              RIGHT_X + RIGHT_W - 28,
+              cyRow + 21
+            );
+          }
+          cyRow += rowH;
+        });
+      }
 
       const slug = bizName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       const kwSlug = (selectedCampaign.keyword || 'keyword').toLowerCase().replace(/[^a-z0-9]+/g, '-');
