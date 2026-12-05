@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\MapRankScan;
 use App\Services\MapRankScannerService;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 class MapRankWorkerCommand extends Command
 {
@@ -31,18 +32,27 @@ class MapRankWorkerCommand extends Command
         $sleepSeconds = max(1, (int) $this->option('sleep'));
 
         do {
-            $scan = MapRankScan::query()
-                ->where('status', 'pending')
-                ->oldest('id')
-                ->first();
+            try {
+                $scan = MapRankScan::query()
+                    ->where('status', 'pending')
+                    ->oldest('id')
+                    ->first();
 
-            if ($scan) {
-                $this->info("Processing scan {$scan->uuid} (Campaign #{$scan->campaign_id}, {$scan->grid_size}x{$scan->grid_size})...");
-                $result = $scannerService->runScan($scan);
-                if ($result->status === 'completed') {
-                    $this->info("Completed {$scan->uuid}: Avg #{$result->avg_rank}, Top3 {$result->top3_pct}%, SoLV {$result->solv_score}%");
-                } else {
-                    $this->error("Failed {$scan->uuid}: {$result->error_message}");
+                if ($scan) {
+                    $this->info("Processing scan {$scan->uuid} (Campaign #{$scan->campaign_id}, {$scan->grid_size}x{$scan->grid_size})...");
+                    $result = $scannerService->runScan($scan);
+                    if ($result->status === 'completed') {
+                        $this->info("Completed {$scan->uuid}: Avg #{$result->avg_rank}, Top3 {$result->top3_pct}%, SoLV {$result->solv_score}%");
+                    } else {
+                        $this->error("Failed {$scan->uuid}: {$result->error_message}");
+                    }
+                }
+            } catch (\Throwable $e) {
+                $this->warn('Worker transient error (retrying): '.$e->getMessage());
+                try {
+                    DB::purge();
+                    DB::reconnect();
+                } catch (\Throwable) {
                 }
             }
 
