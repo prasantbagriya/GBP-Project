@@ -32,7 +32,11 @@ import {
   ShieldAlert,
   Loader2,
   Phone,
-  Building2
+  Building2,
+  Smartphone,
+  Share,
+  PlusSquare,
+  ExternalLink
 } from 'lucide-react';
 import { PanelUser, TeamMember } from '../types';
 
@@ -102,6 +106,10 @@ export const TeamManagement: React.FC<TeamManagementProps> = ({ currentUser, ava
 
     return list;
   }, [availableLocations, members]);
+
+  const [showIosInstallModal, setShowIosInstallModal] = useState(false);
+  const [copiedIosLink, setCopiedIosLink] = useState(false);
+  const iosInstallUrl = typeof window !== 'undefined' ? `${window.location.origin}/login` : 'https://app.coachingsinsikar.com/login';
 
   // Modals state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -491,7 +499,17 @@ export const TeamManagement: React.FC<TeamManagementProps> = ({ currentUser, ava
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowIosInstallModal(true)}
+              className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-md font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+              title="Install Prince Edu Hub App on iPhone (iOS Safari)"
+            >
+              <Smartphone className="w-4 h-4" />
+              <span>Install on iPhone</span>
+            </button>
+
             <button
               onClick={() => fetchMembers(true)}
               disabled={refreshing}
@@ -1322,6 +1340,101 @@ export const TeamManagement: React.FC<TeamManagementProps> = ({ currentUser, ava
                 ) : (
                   <span>Delete User</span>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== iPHONE INSTALL MODAL ==================== */}
+      {showIosInstallModal && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 backdrop-blur-xs flex min-h-screen items-start sm:items-center justify-center p-3 sm:p-6">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-5 sm:p-6 shadow-xl relative text-slate-800 my-auto space-y-4">
+            <button
+              type="button"
+              onClick={() => setShowIosInstallModal(false)}
+              className="absolute top-4 right-4 p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+                <Smartphone className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-slate-900 text-base">Install on iPhone (iOS)</h3>
+                <p className="text-xs text-slate-500">Add Prince Edu Hub Portal to iPhone Home Screen</p>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 text-xs text-slate-700">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                <p className="font-bold text-slate-900">1. Open in Safari (iPhone)</p>
+                <p className="text-slate-600 leading-relaxed">
+                  iPhone पर <strong>Safari browser</strong> में यह link खोलें (Chrome में Home Screen install option नहीं आता):
+                </p>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={iosInstallUrl}
+                    className="flex-1 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-[11px] font-mono text-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(iosInstallUrl);
+                      setCopiedIosLink(true);
+                      setTimeout(() => setCopiedIosLink(false), 2000);
+                    }}
+                    className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    {copiedIosLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedIosLink ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                <p className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <span>2. Tap Safari Share Icon</span>
+                  <Share className="w-3.5 h-3.5 text-indigo-600" />
+                </p>
+                <p className="text-slate-600 leading-relaxed">
+                  नीचे Safari toolbar में <strong>Share (Box + Up Arrow)</strong> icon पर tap करें।
+                </p>
+              </div>
+
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                <p className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <span>3. Tap "Add to Home Screen"</span>
+                  <PlusSquare className="w-3.5 h-3.5 text-indigo-600" />
+                </p>
+                <p className="text-slate-600 leading-relaxed">
+                  Scroll करके <strong>"Add to Home Screen"</strong> चुनें और ऊपर दाईं तरफ <strong>"Add"</strong> दबाएं — app icon iPhone screen पर आ जाएगा।
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `Prince Edu Hub App (iPhone Install):\n1. Open in Safari: ${iosInstallUrl}\n2. Tap Share icon -> "Add to Home Screen" -> "Add"`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-md text-xs flex items-center justify-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Send iPhone Link on WhatsApp</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setShowIosInstallModal(false)}
+                className="py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-md text-xs cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>
