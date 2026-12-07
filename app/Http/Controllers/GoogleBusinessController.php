@@ -1435,10 +1435,19 @@ class GoogleBusinessController extends Controller
             return $best;
         };
 
-        // Serve cached reviews immediately (<50ms) unless user explicitly requests refresh
+        // Serve cached reviews immediately (<50ms) only if fresh (< 5 minutes old) unless user explicitly requests refresh
         if (! $forceRefresh) {
             $cached = $pickRichestCache();
-            if (is_array($cached) && ! empty($cached['reviews'])) {
+            $savedAt = is_array($cached) ? ($cached['savedAt'] ?? null) : null;
+            $isFresh = false;
+            if ($savedAt) {
+                try {
+                    $isFresh = \Carbon\Carbon::parse($savedAt)->gt(now()->subMinutes(5));
+                } catch (\Throwable) {
+                    $isFresh = false;
+                }
+            }
+            if ($isFresh && is_array($cached) && ! empty($cached['reviews'])) {
                 $cachedReviews = $cached['reviews'];
                 usort($cachedReviews, function ($a, $b) {
                     return strcmp($b['createTime'] ?? '', $a['createTime'] ?? '');
