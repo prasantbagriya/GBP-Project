@@ -180,7 +180,6 @@ export default function App() {
   };
 
   // Reports Filter & Export
-  const [reportDateRange, setReportDateRange] = useState<'today' | '7days' | '30days' | 'all'>('7days');
   const [spreadsheetId, setSpreadsheetId] = useState('');
   const [linkedSheet, setLinkedSheet] = useState<{ spreadsheetId: string; spreadsheetUrl: string; title?: string; updated_at?: string; created_at?: string } | null>(null);
   const [loadingSheetInfo, setLoadingSheetInfo] = useState(false);
@@ -2125,15 +2124,6 @@ export default function App() {
       ]
     }
   };
-
-  // Flat list for mobile drawers
-  const navItems = [
-    ...hubConfig.reputation.items,
-    ...hubConfig.inbox.items.filter(i => i.id !== 'reviews'),
-    ...hubConfig.automation.items.filter(i => i.id !== 'chat'),
-    ...hubConfig.reports.items,
-    ...(panelUser?.role === 'admin' ? hubConfig.team.items : [])
-  ];
 
   return (
     <div className="flex bg-slate-50 min-h-screen w-full text-slate-900 font-sans overflow-x-hidden">

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Star, ShieldCheck, Flame, Filter, CheckCircle2 } from 'lucide-react';
+import { Star, ShieldCheck, Flame, CheckCircle2 } from 'lucide-react';
 
 interface StarDistributionDonutProps {
   ratingsCount?: {

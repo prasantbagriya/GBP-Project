@@ -22,6 +22,8 @@ class AppServiceProvider extends ServiceProvider
     {
         Http::globalOptions([
             'verify' => false,
+            'timeout' => 15,
+            'connect_timeout' => 5,
         ]);
 
         $frameworkDirs = [
