@@ -21,7 +21,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Http::globalOptions([
-            'verify' => false,
+            'verify' => app()->environment('production') && PHP_OS_FAMILY !== 'Windows',
             'timeout' => 15,
             'connect_timeout' => 5,
         ]);

@@ -56,9 +56,9 @@ Route::view('/data-deletion', 'legal.data_deletion')->name('legal.data_deletion'
 Route::match(['get', 'post'], '/api/admin/setup-db', function (Request $request) {
     /** @var User|null $currentUser */
     $currentUser = Auth::user();
-    $expectedKey = config('app.admin_setup_key') ?: env('ADMIN_SETUP_KEY', 'PrinceEduHub@2026Setup');
+    $expectedKey = config('app.admin_setup_key') ?: env('ADMIN_SETUP_KEY');
     $providedKey = (string) $request->input('key', $request->query('key', ''));
-    $hasValidKey = ! empty($expectedKey) && hash_equals($expectedKey, $providedKey);
+    $hasValidKey = ! empty($expectedKey) && hash_equals((string) $expectedKey, $providedKey);
 
     if (! $hasValidKey && (! $currentUser || ! $currentUser->isAdmin())) {
         return response()->json(['error' => 'Forbidden. Super Admin session or valid setup key required.'], 403);

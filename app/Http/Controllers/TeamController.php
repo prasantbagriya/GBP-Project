@@ -17,8 +17,13 @@ class TeamController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
-        if (! Auth::check()) {
+        /** @var User|null $currentUser */
+        $currentUser = Auth::user();
+        if (! $currentUser) {
             return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+        if (! $currentUser->isAdmin()) {
+            return response()->json(['error' => 'Unauthorized. Only Admins can view team members.'], 403);
         }
 
         $members = User::query()
