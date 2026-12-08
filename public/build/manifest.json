@@ -18,8 +18,76 @@
       "_vendor-motion-BSBC45Le.js"
     ]
   },
+  "resources/js/components/DailyReviewTargetPage.tsx": {
+    "file": "assets/DailyReviewTargetPage-DZmqIBxL.js",
+    "name": "DailyReviewTargetPage",
+    "src": "resources/js/components/DailyReviewTargetPage.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-CbXtAM7H.js",
+      "_vendor-motion-BSBC45Le.js",
+      "_vendor-react-Bp-WCpCI.js",
+      "resources/js/main.tsx"
+    ]
+  },
+  "resources/js/components/MapRankDashboard.tsx": {
+    "file": "assets/MapRankDashboard-CEgqY2T1.js",
+    "name": "MapRankDashboard",
+    "src": "resources/js/components/MapRankDashboard.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-CbXtAM7H.js",
+      "_vendor-motion-BSBC45Le.js",
+      "_vendor-react-Bp-WCpCI.js"
+    ]
+  },
+  "resources/js/components/TeamManagement.tsx": {
+    "file": "assets/TeamManagement-DDGKOMey.js",
+    "name": "TeamManagement",
+    "src": "resources/js/components/TeamManagement.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-CbXtAM7H.js",
+      "_vendor-motion-BSBC45Le.js",
+      "_vendor-react-Bp-WCpCI.js"
+    ]
+  },
+  "resources/js/components/chat/ChatManager.tsx": {
+    "file": "assets/ChatManager-DLeb_ciD.js",
+    "name": "ChatManager",
+    "src": "resources/js/components/chat/ChatManager.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-CbXtAM7H.js",
+      "_vendor-motion-BSBC45Le.js",
+      "_vendor-react-Bp-WCpCI.js"
+    ]
+  },
+  "resources/js/components/facebook/FacebookDashboard.tsx": {
+    "file": "assets/FacebookDashboard-B8BY_yJr.js",
+    "name": "FacebookDashboard",
+    "src": "resources/js/components/facebook/FacebookDashboard.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-CbXtAM7H.js",
+      "_vendor-motion-BSBC45Le.js",
+      "_vendor-react-Bp-WCpCI.js"
+    ]
+  },
+  "resources/js/components/reports/ReportsDashboard.tsx": {
+    "file": "assets/ReportsDashboard-BC0QsfJ0.js",
+    "name": "ReportsDashboard",
+    "src": "resources/js/components/reports/ReportsDashboard.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-CbXtAM7H.js",
+      "_vendor-motion-BSBC45Le.js",
+      "_vendor-react-Bp-WCpCI.js",
+      "resources/js/main.tsx"
+    ]
+  },
   "resources/js/main.tsx": {
-    "file": "assets/main-D0xdgt4B.js",
+    "file": "assets/main-Bz2KNymn.js",
     "name": "main",
     "src": "resources/js/main.tsx",
     "isEntry": true,
@@ -27,6 +95,14 @@
       "_rolldown-runtime-CbXtAM7H.js",
       "_vendor-motion-BSBC45Le.js",
       "_vendor-react-Bp-WCpCI.js"
+    ],
+    "dynamicImports": [
+      "resources/js/components/DailyReviewTargetPage.tsx",
+      "resources/js/components/TeamManagement.tsx",
+      "resources/js/components/reports/ReportsDashboard.tsx",
+      "resources/js/components/facebook/FacebookDashboard.tsx",
+      "resources/js/components/chat/ChatManager.tsx",
+      "resources/js/components/MapRankDashboard.tsx"
     ],
     "css": [
       "assets/main-BP83DuIs.css"

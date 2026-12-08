@@ -1,2 +1,7 @@
 User-agent: *
-Disallow:
+Allow: /
+Disallow: /api/
+Disallow: /dashboard
+Disallow: /app
+
+Sitemap: https://app.coachingsinsikar.com/sitemap.xml

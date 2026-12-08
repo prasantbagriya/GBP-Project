@@ -8,6 +8,7 @@
     
     <!-- Google Search Console Site Verification -->
     <meta name="google-site-verification" content="T5VaJ-WYl09aUADf0hGF4FmF3rh-wElz2QvzRcZT8rk" />
+    <link rel="canonical" href="{{ url('/') }}" />
 
     <!-- Open Graph / Meta -->
     <meta property="og:title" content="Prince Edu Hub - Google Business Profile Portal" />
@@ -15,6 +16,19 @@
     <meta property="og:type" content="website" />
     <meta property="og:url" content="{{ url('/') }}" />
     <meta property="og:image" content="{{ asset('assets/branding/app-logo-512.png') }}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Prince Edu Hub - Google Business Profile Portal" />
+    <meta name="twitter:description" content="Official Google Business Profile management, live review sync, and customer engagement portal for Prince Edu Hub." />
+
+    <script type="application/ld+json">
+    {
+      "@@context": "https://schema.org",
+      "@@type": "Organization",
+      "name": "Prince Edu Hub",
+      "url": "{{ url('/') }}",
+      "logo": "{{ asset('assets/branding/app-logo-512.png') }}"
+    }
+    </script>
 
     <link rel="icon" type="image/png" sizes="120x120" href="{{ asset('assets/branding/app-logo-120.png') }}">
     <link rel="icon" type="image/svg+xml" href="{{ asset('assets/branding/logo.svg') }}">

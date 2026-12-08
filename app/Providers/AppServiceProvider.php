@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -20,6 +21,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        if (app()->environment('production') && PHP_OS_FAMILY !== 'Windows') {
+            URL::forceScheme('https');
+        }
+
         Http::globalOptions([
             'verify' => app()->environment('production') && PHP_OS_FAMILY !== 'Windows',
             'timeout' => 15,

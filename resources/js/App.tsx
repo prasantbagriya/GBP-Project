@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
 import { 
   Building2, 
   MapPin, 
@@ -54,20 +54,21 @@ import { Location, Review, Post, BusinessService, TabType, HubType, AiAutomation
 import { GrowthTools } from './components/GrowthTools';
 import { AiRulesSettings } from './components/AiRulesSettings';
 import { DailyWhatsAppReport } from './components/DailyWhatsAppReport';
-import { DailyReviewTargetPage } from './components/DailyReviewTargetPage';
 import { WebsiteWidget } from './components/WebsiteWidget';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { LoginPage } from './components/LoginPage';
-import { TeamManagement } from './components/TeamManagement';
-import { ReportsDashboard } from './components/reports/ReportsDashboard';
 import { ReportErrorBoundary } from './components/reports/ReportErrorBoundary';
 import { StarDistributionDonut } from './components/reports/StarDistributionDonut';
 import { ResponseHealthGauge } from './components/reports/ResponseHealthGauge';
 import { AiSentimentTopicsCard } from './components/reports/AiSentimentTopicsCard';
 import { InfoTooltip } from './components/InfoTooltip';
-import { FacebookDashboard } from './components/facebook/FacebookDashboard';
-import { ChatManager } from './components/chat/ChatManager';
-import { MapRankDashboard } from './components/MapRankDashboard';
+
+const DailyReviewTargetPage = lazy(() => import('./components/DailyReviewTargetPage').then(m => ({ default: m.DailyReviewTargetPage })));
+const TeamManagement = lazy(() => import('./components/TeamManagement').then(m => ({ default: m.TeamManagement })));
+const ReportsDashboard = lazy(() => import('./components/reports/ReportsDashboard').then(m => ({ default: m.ReportsDashboard })));
+const FacebookDashboard = lazy(() => import('./components/facebook/FacebookDashboard').then(m => ({ default: m.FacebookDashboard })));
+const ChatManager = lazy(() => import('./components/chat/ChatManager').then(m => ({ default: m.ChatManager })));
+const MapRankDashboard = lazy(() => import('./components/MapRankDashboard').then(m => ({ default: m.MapRankDashboard })));
 import { getBusinessShiftedDate, isTodayBusinessDay as isToday, formatReviewTimestamp, formatLocalDate } from './utils/dateUtils';
 import { isItemAllowedForMember } from './utils/profileIsolation';
 import { parseStarRating } from './utils/reviewUtils';
@@ -3186,14 +3187,16 @@ export default function App() {
 
           {/* ================= TAB: DAILY REVIEW TARGETS & GOALS ================= */}
           {activeTab === 'reviewTargets' && (
-            <DailyReviewTargetPage 
-              userEmail={panelUser?.email}
-              currentUser={panelUser}
-              onSelectLocation={(locName) => {
-                handleLocationChange(locName);
-                setActiveTab('dashboard');
-              }}
-            />
+            <Suspense fallback={<div className="p-10 text-center text-xs text-slate-500">Loading Daily Targets...</div>}>
+              <DailyReviewTargetPage 
+                userEmail={panelUser?.email}
+                currentUser={panelUser}
+                onSelectLocation={(locName) => {
+                  handleLocationChange(locName);
+                  setActiveTab('dashboard');
+                }}
+              />
+            </Suspense>
           )}
 
           {/* ================= TAB: WEBSITE REVIEWS WIDGET ================= */}
@@ -3207,7 +3210,9 @@ export default function App() {
 
           {/* ================= TAB: FACEBOOK SUITE ================= */}
           {activeTab === 'facebook' && (
-            <FacebookDashboard />
+            <Suspense fallback={<div className="p-10 text-center text-xs text-slate-500">Loading Facebook Suite...</div>}>
+              <FacebookDashboard />
+            </Suspense>
           )}
 
           {/* ================= TAB: REVIEWS & REPLIES ================= */}
@@ -3408,22 +3413,24 @@ export default function App() {
           {/* ================= TAB: REPORTS & ANALYTICS ================= */}
           {activeTab === 'reports' && (
             <ReportErrorBoundary fallbackTitle="Review Analytics & Custom Reports">
-              <ReportsDashboard
-                locations={locations || []}
-                activeLocation={activeLoc}
-                reviews={reviews || []}
-                todayReviews={todayReviews || []}
-                repliedReviews={repliedReviews || []}
-                pendingReviews={pendingReviews || []}
-                avgRating={avgRating ?? 0}
-                responseRate={responseRate ?? 0}
-                weeklyDayBreakdown={weeklyDayBreakdown || []}
-                onDownloadCsv={handleDownloadCsv}
-                onSyncToSheets={() => handleSyncToSheets(true)}
-                onSelectLocation={(loc) => handleLocationChange(loc.v4Name || loc.name)}
-                onNavigateTab={(tab) => setActiveTab(tab as TabType)}
-                isSyncing={syncStatus === 'syncing'}
-              />
+              <Suspense fallback={<div className="p-10 text-center text-xs text-slate-500">Loading Analytics Reports...</div>}>
+                <ReportsDashboard
+                  locations={locations || []}
+                  activeLocation={activeLoc}
+                  reviews={reviews || []}
+                  todayReviews={todayReviews || []}
+                  repliedReviews={repliedReviews || []}
+                  pendingReviews={pendingReviews || []}
+                  avgRating={avgRating ?? 0}
+                  responseRate={responseRate ?? 0}
+                  weeklyDayBreakdown={weeklyDayBreakdown || []}
+                  onDownloadCsv={handleDownloadCsv}
+                  onSyncToSheets={() => handleSyncToSheets(true)}
+                  onSelectLocation={(loc) => handleLocationChange(loc.v4Name || loc.name)}
+                  onNavigateTab={(tab) => setActiveTab(tab as TabType)}
+                  isSyncing={syncStatus === 'syncing'}
+                />
+              </Suspense>
             </ReportErrorBoundary>
           )}
 
@@ -4093,7 +4100,9 @@ export default function App() {
           {/* ================= TAB: TEAM MANAGEMENT ================= */}
           {activeTab === 'team' && (
             panelUser?.role === 'admin' ? (
-              <TeamManagement currentUser={panelUser} availableLocations={locations} />
+              <Suspense fallback={<div className="p-10 text-center text-xs text-slate-500">Loading Team Management...</div>}>
+                <TeamManagement currentUser={panelUser} availableLocations={locations} />
+              </Suspense>
             ) : (
               <div className="p-8 text-center bg-white rounded-lg border border-slate-200 max-w-lg mx-auto mt-12 shadow-sm">
                 <ShieldCheck className="w-12 h-12 text-slate-400 mx-auto mb-3" />
@@ -4107,12 +4116,16 @@ export default function App() {
 
           {/* ================= TAB: WEBSITE SUPPORT CHATBOT ================= */}
           {activeTab === 'chat' && (
-            <ChatManager panelUser={panelUser} />
+            <Suspense fallback={<div className="p-10 text-center text-xs text-slate-500">Loading Chat Support...</div>}>
+              <ChatManager panelUser={panelUser} />
+            </Suspense>
           )}
 
           {/* ================= TAB: MAPRANK PRO (GOOGLE MAPS RANK TRACKING) ================= */}
           {activeTab === 'maprank' && (
-            <MapRankDashboard activeLocation={activeLoc} locations={locations} />
+            <Suspense fallback={<div className="p-10 text-center text-xs text-slate-500">Loading MapRank Pro...</div>}>
+              <MapRankDashboard activeLocation={activeLoc} locations={locations} />
+            </Suspense>
           )}
 
         </div>
