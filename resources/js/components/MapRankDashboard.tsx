@@ -378,11 +378,26 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       });
     }
 
+    const extractLocId = (val?: string | null): string => {
+      if (!val) return '';
+      const m = val.match(/locations\/(\d+)/);
+      return m ? m[1] : val.trim();
+    };
+
     for (const c of campaigns) {
       let matchedKey: string | null = null;
+      const cLocId = extractLocId(c.location_name);
       if (c.location_name && map.has(c.location_name)) {
         matchedKey = c.location_name;
-      } else {
+      } else if (cLocId) {
+        for (const [k, grp] of map.entries()) {
+          if (extractLocId(grp.location_name) === cLocId) {
+            matchedKey = k;
+            break;
+          }
+        }
+      }
+      if (!matchedKey) {
         const lowerBiz = c.business_name.trim().toLowerCase();
         for (const [k, grp] of map.entries()) {
           if (grp.business_name.trim().toLowerCase() === lowerBiz) {
@@ -1390,14 +1405,22 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
       }
 
       if (createdList.length > 0) {
+        const targetProf = profiles.find(
+          p =>
+            (form.location_name && p.location_name === form.location_name) ||
+            p.business_name.trim().toLowerCase() === form.business_name.trim().toLowerCase()
+        );
+        if (targetProf) {
+          setSelectedProfileKey(targetProf.profileKey);
+        }
         setShowCreateModal(false);
         setMapsUrlInput('');
         setCampaigns(prev => [...createdList, ...prev]);
         setSelectedCampaignUuid(createdList[0].uuid);
         setActiveScan(null);
         setSelectedPoint(null);
-        if (viewMode === 'analysis' && selectedProfile) {
-          fetchProfileAnalysis(selectedProfile);
+        if (viewMode === 'analysis' && (targetProf || selectedProfile)) {
+          fetchProfileAnalysis(targetProf || selectedProfile!);
         }
       }
     } catch {

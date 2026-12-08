@@ -24,7 +24,6 @@ BRANCH_QUALIFIERS = {
     "piprali",
     "palwas",
     "jaipur",
-    "sikar",
     "cbse",
     "rbse",
     "nda",
@@ -38,6 +37,48 @@ BRANCH_QUALIFIERS = {
     "floreto",
     "college",
     "residential",
+    "academy",
+    "school",
+    "pcp",
+}
+
+GENERIC_WORDS = {
+    "sikar",
+    "jaipur",
+    "rajasthan",
+    "india",
+    "road",
+    "campus",
+    "branch",
+    "school",
+    "academy",
+    "college",
+    "hospital",
+    "institute",
+    "coaching",
+    "center",
+    "centre",
+    "higher",
+    "education",
+    "world",
+    "medical",
+    "public",
+    "english",
+    "medium",
+    "cbse",
+    "rbse",
+    "best",
+    "top",
+    "near",
+    "and",
+    "the",
+    "for",
+    "with",
+    "of",
+    "in",
+    "by",
+    "at",
+    "house",
 }
 
 
@@ -56,17 +97,20 @@ def matches_target(title: str, url: str, target_name: str, place_id: Optional[st
     title_tokens = set(norm_title.split())
     target_tokens = set(norm_target.split())
 
-    # Reject immediately if target specifies a branch/campus/city qualifier that conflicts with title
+    # 1. Every core brand token (non-generic word like 'prince', 'pcp', 'floreto') MUST match
+    brand_tokens = {w for w in target_tokens if len(w) > 1 and w not in GENERIC_WORDS}
+    if brand_tokens and not brand_tokens.issubset(title_tokens):
+        return False
+
+    # 2. Reject if target and title have conflicting branch/institution qualifiers
     target_quals = target_tokens & BRANCH_QUALIFIERS
     title_quals = title_tokens & BRANCH_QUALIFIERS
     if target_quals and title_quals and not target_quals.issubset(title_quals):
         return False
-    if target_quals and not title_quals and len(target_tokens) >= 3:
-        # e.g. target="PCP Jaipur" must not match generic "PCP" if qualifier is missing
-        if not (target_quals <= {"sikar"}):
-            return False
+    if target_quals and not title_quals:
+        return False
 
-    if norm_target in norm_title or (len(norm_title) >= 6 and norm_title in norm_target and not (target_quals - title_quals)):
+    if norm_target in norm_title:
         return True
 
     target_words = [w for w in norm_target.split() if len(w) > 2]
