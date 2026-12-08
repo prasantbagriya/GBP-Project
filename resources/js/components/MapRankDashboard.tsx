@@ -1547,11 +1547,21 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
 
   const isOwnBusiness = (title: string) => {
     if (!selectedCampaign) return false;
-    const t = title.toLowerCase();
-    const matched = selectedPoint?.matched_title?.toLowerCase();
-    if (matched && t === matched) return true;
-    const targetWords = selectedCampaign.business_name.toLowerCase().split(/\s+/).filter(w => w.length > 2);
-    return targetWords.length > 0 && targetWords.every(w => t.includes(w));
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const normTitle = norm(title);
+    const normTarget = norm(selectedCampaign.business_name);
+    if (!normTitle || !normTarget) return false;
+    if (normTitle === normTarget) return true;
+    const matched = selectedPoint?.matched_title ? norm(selectedPoint.matched_title) : '';
+    if (matched && normTitle === matched) return true;
+    const titleWords = new Set(normTitle.split(' '));
+    const targetWords = normTarget.split(' ').filter(Boolean);
+    return targetWords.length > 0 && targetWords.every(w => titleWords.has(w)) && normTitle.startsWith(normTarget);
   };
 
   const marketLeaders = useMemo<MarketLeaderRow[]>(() => {

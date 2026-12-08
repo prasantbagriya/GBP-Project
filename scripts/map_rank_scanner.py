@@ -110,14 +110,16 @@ def matches_target(title: str, url: str, target_name: str, place_id: Optional[st
     if target_quals and not title_quals:
         return False
 
-    if norm_target in norm_title:
+    # 3. Require FULL profile name match (all words of target_name present, not partial 80%)
+    if target_tokens and not target_tokens.issubset(title_tokens):
+        return False
+
+    if norm_title.startswith(norm_target):
         return True
 
-    target_words = [w for w in norm_target.split() if len(w) > 2]
-    if len(target_words) >= 2:
-        matched_words = sum(1 for w in target_words if w in title_tokens)
-        if matched_words >= max(2, int(len(target_words) * 0.8)):
-            return True
+    # Allow at most 2 extra descriptor tokens when 100% of full-name words match without branch conflict
+    if len(title_tokens - target_tokens) <= 2:
+        return True
 
     return False
 
