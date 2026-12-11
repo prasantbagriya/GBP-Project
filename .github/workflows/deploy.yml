@@ -37,12 +37,144 @@ jobs:
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
         run: |
-          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
+          CLEAN_SERVER="$(printf '%s' "$FTP_SERVER" | tr -d '\r\n')"
+          CLEAN_USER="$(printf '%s' "$FTP_USERNAME" | tr -d '\r\n')"
+          CLEAN_PASS="$(printf '%s' "$FTP_PASSWORD" | tr -d '\r\n')"
+          if [ -z "$CLEAN_SERVER" ] || [ -z "$CLEAN_USER" ] || [ -z "$CLEAN_PASS" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "FTP secrets (FTP_SERVER, FTP_USERNAME, FTP_PASSWORD) are not configured yet. Skipping upload."
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Clean stale temp, archive, and cache files on cPanel via FTPS
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_SERVER_DIR: ${{ vars.FTP_SERVER_DIR || '' }}
+        run: |
+          python3 - << 'PY'
+          import ftplib
+          import json
+          import os
+          import ssl
+
+          server = os.environ['FTP_SERVER'].strip()
+          user = os.environ['FTP_USERNAME'].strip()
+          password = os.environ['FTP_PASSWORD'].strip()
+          base_dir = os.environ.get('FTP_SERVER_DIR', '').strip().lstrip('.').strip('/')
+
+          class ReusableFTP_TLS(ftplib.FTP_TLS):
+              def ntransfercmd(self, cmd, rest=None):
+                  conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+                  if self._prot_p:
+                      conn = self.context.wrap_socket(
+                          conn,
+                          server_hostname=self.host,
+                          session=self.sock.session,
+                      )
+                  return conn, size
+
+          ctx = ssl.create_default_context()
+          ctx.check_hostname = False
+          ctx.verify_mode = ssl.CERT_NONE
+
+          ftps = ReusableFTP_TLS(context=ctx, timeout=30)
+          ftps.connect(server, 21)
+          ftps.login(user, password)
+          ftps.prot_p()
+
+          if base_dir:
+              ftps.cwd('/' + base_dir)
+
+          print("FTP PWD:", ftps.pwd())
+          root_entries = []
+          try:
+              root_entries = sorted(ftps.nlst())
+          except Exception as exc:
+              print(f"Could not list root dir: {exc}")
+
+          print("=== Current FTP target root entries ===")
+          for item in root_entries:
+              print(f"  - {item}")
+
+          # 1. Remove risky root temp archives / stale SQL dumps / stale caches / duplicate env
+          stale_files = [
+              '.env.production',
+              'final.zip',
+              'final1.zip',
+              'artisan.zip',
+              'vite.config.zip',
+              '.phpunit.result.cache',
+              'database/database.sql',
+              'database/mysql_full_schema.sql',
+              'database/mysql_import.sql',
+              'bootstrap/cache/routes-v7.php',
+              'bootstrap/cache/config.php',
+              'bootstrap/cache/events.php',
+          ]
+
+          for item in root_entries:
+              name = os.path.basename(item)
+              if name.endswith(('.zip', '.tar.gz', '.tmp', '.bak')) and name not in stale_files:
+                  stale_files.append(name)
+
+          for path in stale_files:
+              try:
+                  ftps.delete(path)
+                  print(f"Deleted stale file: {path}")
+              except Exception:
+                  pass
+
+          # 2. Clear compiled Blade cache files inside storage/framework/views (never touches storage/app, sessions, logs, or DB)
+          try:
+              views = ftps.nlst('storage/framework/views')
+              for entry in views:
+                  name = os.path.basename(entry)
+                  if name.endswith('.php'):
+                      target = entry if '/' in entry else f"storage/framework/views/{name}"
+                      try:
+                          ftps.delete(target)
+                          print(f"Cleared compiled view cache: {target}")
+                      except Exception:
+                          pass
+          except Exception:
+              pass
+
+          # 3. Remove outdated hashed Vite assets no longer in current public/build/manifest.json
+          active_assets = set()
+          manifest_path = 'public/build/manifest.json'
+          if os.path.exists(manifest_path):
+              with open(manifest_path, 'r', encoding='utf-8') as f:
+                  manifest = json.load(f)
+              for meta in manifest.values():
+                  if isinstance(meta, dict):
+                      if 'file' in meta:
+                          active_assets.add(os.path.basename(meta['file']))
+                      for css_file in meta.get('css', []):
+                          active_assets.add(os.path.basename(css_file))
+
+          if active_assets:
+              try:
+                  remote_assets = ftps.nlst('public/build/assets')
+                  for entry in remote_assets:
+                      name = os.path.basename(entry)
+                      if name in ('.', '..') or name in active_assets:
+                          continue
+                      if name.endswith('.js') or name.endswith('.css'):
+                          target = entry if '/' in entry else f"public/build/assets/{name}"
+                          try:
+                              ftps.delete(target)
+                              print(f"Deleted old Vite asset: {target}")
+                          except Exception:
+                              pass
+              except Exception:
+                  pass
+
+          ftps.quit()
+          PY
 
       - name: Sync application files to cPanel via FTPS
         if: steps.check_secrets.outputs.ready == 'true'
@@ -85,18 +217,9 @@ jobs:
             CLAUDE.md
             boost.json
 
-      - name: Inspect remote FTP directory & verify live unauthenticated endpoints
+      - name: Verify live unauthenticated endpoints
         if: steps.check_secrets.outputs.ready == 'true'
-        env:
-          FTP_SERVER: ${{ secrets.FTP_SERVER }}
-          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
-          FTP_SERVER_DIR: ${{ vars.FTP_SERVER_DIR || '' }}
         run: |
-          echo "=== Top-level entries in FTP target dir ==="
-          CLEAN_DIR="${FTP_SERVER_DIR#./}"
-          curl -sS --ssl-reqd -k --connect-timeout 15 --max-time 30 --user "${FTP_USERNAME}:${FTP_PASSWORD}" --list-only "ftp://${FTP_SERVER}/${CLEAN_DIR}" | head -n 50 || true
-
           echo "=== Unauthenticated /api/gbp/locations HTTP status ==="
           LOC_STATUS=$(curl -sS -o /tmp/loc_body.txt -w "%{http_code}" --max-time 20 "https://app.coachingsinsikar.com/api/gbp/locations" || echo "000")
           echo "GET /api/gbp/locations -> HTTP ${LOC_STATUS}"
