@@ -84,3 +84,31 @@ jobs:
             AGENTS.md
             CLAUDE.md
             boost.json
+
+      - name: Inspect remote FTP directory & verify live unauthenticated endpoints
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_SERVER_DIR: ${{ vars.FTP_SERVER_DIR || '' }}
+        run: |
+          echo "=== Top-level entries in FTP target dir ==="
+          CLEAN_DIR="${FTP_SERVER_DIR#./}"
+          curl -sS --ssl-reqd -k --connect-timeout 15 --max-time 30 --user "${FTP_USERNAME}:${FTP_PASSWORD}" --list-only "ftp://${FTP_SERVER}/${CLEAN_DIR}" | head -n 50 || true
+
+          echo "=== Unauthenticated /api/gbp/locations HTTP status ==="
+          LOC_STATUS=$(curl -sS -o /tmp/loc_body.txt -w "%{http_code}" --max-time 20 "https://app.coachingsinsikar.com/api/gbp/locations" || echo "000")
+          echo "GET /api/gbp/locations -> HTTP ${LOC_STATUS}"
+          head -c 220 /tmp/loc_body.txt || true
+          echo ""
+
+          echo "=== Unauthenticated /api/user/status HTTP status ==="
+          STAT_CODE=$(curl -sS -o /tmp/stat_body.txt -w "%{http_code}" --max-time 20 "https://app.coachingsinsikar.com/api/user/status" || echo "000")
+          echo "GET /api/user/status -> HTTP ${STAT_CODE}"
+          head -c 220 /tmp/stat_body.txt || true
+          echo ""
+
+          echo "=== Live /login Vite bundle reference ==="
+          curl -sS --max-time 20 "https://app.coachingsinsikar.com/login" | grep -oE 'assets/main-[A-Za-z0-9_-]+\.js' | head -n 5 || true
+
