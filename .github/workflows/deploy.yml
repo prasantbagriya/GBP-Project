@@ -1,0 +1,86 @@
+name: Deploy to cPanel via FTPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cpanel-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build & Sync to cPanel
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install frontend dependencies & build assets
+        run: |
+          npm ci
+          npm run build
+
+      - name: Check FTP secrets configuration
+        id: check_secrets
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "FTP secrets (FTP_SERVER, FTP_USERNAME, FTP_PASSWORD) are not configured yet. Skipping upload."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync application files to cPanel via FTPS
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ${{ vars.FTP_PROTOCOL || 'ftps' }}
+          port: 21
+          security: loose
+          server-dir: ${{ vars.FTP_SERVER_DIR || './' }}
+          dangerous-clean-slate: false
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/node_modules/**
+            **/vendor/**
+            bootstrap/cache/*.php
+            .env
+            .env.*
+            storage/**
+            public/uploads/**
+            public/hot
+            public/storage
+            tests/**
+            *.zip
+            *.tar.gz
+            *.log
+            .phpunit*
+            .github/**
+            .ai/**
+            .agents/**
+            .claude/**
+            .cursor/**
+            .ua/**
+            .vscode/**
+            phpunit.xml
+            AGENTS.md
+            CLAUDE.md
+            boost.json
