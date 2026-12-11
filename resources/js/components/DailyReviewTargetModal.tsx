@@ -29,11 +29,13 @@ import {
 } from 'lucide-react';
 import { Location } from '../types';
 import { formatLocalDate, getBusinessShiftedDate } from '../utils/dateUtils';
+import { escapeHtml } from '../utils/htmlUtils';
 import { 
   OFFICIAL_REVIEW_TEAM, 
   getAssignedStaffBracket, 
   getAssignedStaffMembersForProfile,
-  getAssignedStaffPhone
+  getAssignedStaffPhone,
+  setRuntimeTeamMembers
 } from '../utils/reviewTeam';
 
 export interface TargetMember {
@@ -169,7 +171,7 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
   const [selectedMessageDayIdx, setSelectedMessageDayIdx] = useState<number>(currentDayIndex);
 
   // WhatsApp note & phone
-  const [whatsappPhone, setWhatsappPhone] = useState('+91 9610447938');
+  const [whatsappPhone, setWhatsappPhone] = useState('');
   const [customMsgNote, setCustomMsgNote] = useState('Please ensure all assigned reviews are collected and verified before 8:00 PM today.');
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
@@ -227,6 +229,7 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
         });
         const data = await res.json();
         if (res.ok && data.success && Array.isArray(data.members)) {
+          setRuntimeTeamMembers(data.members);
           setMembers(prev => {
             const merged = [...prev];
             data.members.forEach((dbM: any) => {
@@ -815,12 +818,12 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
 
         <div class="header">
           <div>
-            <h1 class="brand-title">${businessTitle} ${getAssignedStaffBracket(businessTitle)}</h1>
-            <div class="brand-sub">${address ? `${address} | ` : ''}Google Business Profile Target Report</div>
+            <h1 class="brand-title">${escapeHtml(businessTitle)} ${escapeHtml(getAssignedStaffBracket(businessTitle))}</h1>
+            <div class="brand-sub">${address ? `${escapeHtml(address)} | ` : ''}Google Business Profile Target Report</div>
           </div>
           <div class="report-tag">
             WEEKLY TARGET REPORT<br>
-            <span style="font-size: 12px; color: #0284c7;">${weekInfo.formattedRange}</span>
+            <span style="font-size: 12px; color: #0284c7;">${escapeHtml(weekInfo.formattedRange)}</span>
           </div>
         </div>
 
@@ -872,12 +875,12 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
               }
 
               const memberBreakdown = d.memberAllocations && d.memberAllocations.length > 0
-                ? d.memberAllocations.map(m => `${m.memberName} (${m.targetCount})`).join(', ')
+                ? d.memberAllocations.map(m => `${escapeHtml(m.memberName)} (${m.targetCount})`).join(', ')
                 : 'All Branch Staff';
 
               return `
                 <tr>
-                  <td><strong>${d.dayNameEn} (${d.dayNameHi})</strong><br><span style="color: #64748b; font-size: 10px;">${d.dateDisplay}</span></td>
+                  <td><strong>${escapeHtml(d.dayNameEn)} (${escapeHtml(d.dayNameHi)})</strong><br><span style="color: #64748b; font-size: 10px;">${escapeHtml(d.dateDisplay)}</span></td>
                   <td style="text-align: center; font-weight: bold;">${d.targetReviews}</td>
                   <td style="text-align: center; font-weight: bold; color: ${d.isVerified ? (diff >= 0 ? '#15803d' : '#b91c1c') : '#64748b'};">
                     ${d.isVerified ? d.verifiedReviews : '—'}
@@ -914,8 +917,8 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
 
                 return `
                   <tr>
-                    <td><strong>${m.name}</strong></td>
-                    <td style="color: #64748b;">${m.role || 'Member'}${m.phone ? ` • ${m.phone}` : ''}</td>
+                    <td><strong>${escapeHtml(m.name)}</strong></td>
+                    <td style="color: #64748b;">${escapeHtml(m.role || 'Member')}${m.phone ? ` • ${escapeHtml(m.phone)}` : ''}</td>
                     <td style="text-align: center; font-weight: bold;">${memberTotal} Reviews</td>
                     <td style="text-align: center;">${dailyAvg} / day</td>
                   </tr>

@@ -57,6 +57,7 @@ class ChatSupportFeatureTest extends TestCase
 
         $response = $this->postJson('/api/chat/public/message', [
             'conversation_uuid' => $conversation->uuid,
+            'visitor_token' => 'test-visitor-token-123',
             'content' => 'Hello there, can you help me?',
         ]);
 
@@ -81,6 +82,7 @@ class ChatSupportFeatureTest extends TestCase
 
         $response = $this->postJson('/api/chat/public/feedback', [
             'conversation_uuid' => $conversation->uuid,
+            'visitor_token' => 'test-token-csat',
             'rating' => 5,
             'feedback' => 'Incredible fast support, thank you!',
         ]);
@@ -179,7 +181,7 @@ class ChatSupportFeatureTest extends TestCase
             ]);
 
         // Verify visitor sync does not expose private whisper note
-        $visitorSyncRes = $this->getJson("/api/chat/public/sync?conversation_uuid={$conversation->uuid}");
+        $visitorSyncRes = $this->getJson("/api/chat/public/sync?conversation_uuid={$conversation->uuid}&visitor_token=whisper-token");
         $visitorSyncRes->assertStatus(200);
         $visitorMessages = collect($visitorSyncRes->json('messages'));
         $this->assertFalse($visitorMessages->contains('message_type', 'private_note'));
@@ -313,7 +315,7 @@ class ChatSupportFeatureTest extends TestCase
         $adminMsgId = $adminMsgRes->json('message.id');
 
         // 3. Visitor polls sync endpoint and receives agent manual message
-        $syncRes = $this->getJson("/api/chat/public/sync?conversation_uuid={$conversationUuid}&after_id=0");
+        $syncRes = $this->getJson("/api/chat/public/sync?conversation_uuid={$conversationUuid}&visitor_token={$conversation->visitor_token}&after_id=0");
         $syncRes->assertStatus(200)->assertJson(['success' => true]);
         $messages = collect($syncRes->json('messages'));
         $this->assertTrue($messages->contains('sender_type', 'agent'));

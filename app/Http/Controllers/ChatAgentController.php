@@ -17,20 +17,63 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class ChatAgentController extends Controller
 {
     /**
+     * Authorize access to a chat conversation for admins or the assigned / unassigned queue agent.
+     */
+    protected function authorizeConversationAccess(ChatConversation $conversation, bool $requireAdmin = false): ?JsonResponse
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        if ($user->isAdmin()) {
+            return null;
+        }
+
+        if ($requireAdmin) {
+            return response()->json(['error' => 'Unauthorized: Admin access required.'], 403);
+        }
+
+        if ($conversation->assigned_to_user_id !== null && (int) $conversation->assigned_to_user_id !== (int) $user->id) {
+            return response()->json(['error' => 'Unauthorized: Conversation is assigned to another team member.'], 403);
+        }
+
+        return null;
+    }
+
+    /**
      * Get live conversations list with filters and counts.
      */
     public function getConversations(Request $request): JsonResponse
     {
         try {
+            /** @var User|null $currentUser */
+            $currentUser = Auth::user();
+            if (! $currentUser) {
+                return response()->json(['error' => 'Unauthenticated.'], 401);
+            }
+
             $filter = $request->query('filter', 'all'); // all, unassigned, mine, bot, resolved
             $search = trim($request->query('search', ''));
-            $currentUserId = Auth::id();
+            $currentUserId = $currentUser->id;
+            $isAdmin = $currentUser->isAdmin();
+
+            $scopeVisible = function ($q) use ($isAdmin, $currentUserId): void {
+                if (! $isAdmin) {
+                    $q->where(function ($sub) use ($currentUserId): void {
+                        $sub->where('assigned_to_user_id', $currentUserId)
+                            ->orWhereNull('assigned_to_user_id');
+                    });
+                }
+            };
 
             $query = ChatConversation::query()
                 ->with(['assignedUser:id,name,email', 'widget:id,uuid,name,title,brand_color'])
                 ->withCount(['messages' => function ($q) {
                     $q->where('is_read', false)->where('sender_type', 'visitor');
                 }]);
+            $scopeVisible($query);
 
             // Filter status
             if ($filter === 'unassigned') {
@@ -61,12 +104,19 @@ class ChatAgentController extends Controller
             $conversations = $query->orderBy('last_message_at', 'desc')->paginate(30);
 
             // Calculate summary counts for badge indicators
+            $countQuery = function () use ($scopeVisible) {
+                $q = ChatConversation::query();
+                $scopeVisible($q);
+
+                return $q;
+            };
+
             $counts = [
-                'all' => ChatConversation::whereIn('status', ['bot', 'waiting', 'active'])->count(),
-                'unassigned' => ChatConversation::whereIn('status', ['waiting', 'bot'])->whereNull('assigned_to_user_id')->count(),
+                'all' => $countQuery()->whereIn('status', ['bot', 'waiting', 'active'])->count(),
+                'unassigned' => $countQuery()->whereIn('status', ['waiting', 'bot'])->whereNull('assigned_to_user_id')->count(),
                 'mine' => $currentUserId ? ChatConversation::where('assigned_to_user_id', $currentUserId)->whereIn('status', ['waiting', 'active'])->count() : 0,
-                'bot' => ChatConversation::where('status', 'bot')->count(),
-                'resolved' => ChatConversation::whereIn('status', ['resolved', 'closed'])->count(),
+                'bot' => $countQuery()->where('status', 'bot')->count(),
+                'resolved' => $countQuery()->whereIn('status', ['resolved', 'closed'])->count(),
             ];
 
             // Format items with last message snippet
@@ -139,6 +189,10 @@ class ChatAgentController extends Controller
                 return response()->json(['error' => 'Conversation not found.'], 404);
             }
 
+            if ($denied = $this->authorizeConversationAccess($conversation)) {
+                return $denied;
+            }
+
             // Mark unread messages as read
             $conversation->messages()
                 ->where('is_read', false)
@@ -174,7 +228,6 @@ class ChatAgentController extends Controller
                 'conversation' => [
                     'id' => $conversation->id,
                     'uuid' => $conversation->uuid,
-                    'visitor_token' => $conversation->visitor_token,
                     'visitor_name' => $conversation->visitor_name,
                     'visitor_email' => $conversation->visitor_email,
                     'visitor_phone' => $conversation->visitor_phone,
@@ -221,6 +274,10 @@ class ChatAgentController extends Controller
             $conversation = ChatConversation::where('uuid', $uuid)->first();
             if (! $conversation) {
                 return response()->json(['error' => 'Conversation not found.'], 404);
+            }
+
+            if ($denied = $this->authorizeConversationAccess($conversation)) {
+                return $denied;
             }
 
             $user = Auth::user();
@@ -302,9 +359,16 @@ class ChatAgentController extends Controller
             return response()->json(['error' => 'Conversation not found.'], 404);
         }
 
+        if ($denied = $this->authorizeConversationAccess($conversation)) {
+            return $denied;
+        }
+
         $userId = $validated['user_id'] ?? null;
-        $targetUser = $userId ? User::find($userId) : null;
         $currentUser = Auth::user();
+        if ($userId !== null && ! $currentUser?->isAdmin() && (int) $userId !== (int) $currentUser?->id) {
+            return response()->json(['error' => 'Unauthorized: Only Admins can assign conversations to other members.'], 403);
+        }
+        $targetUser = $userId ? User::find($userId) : null;
 
         $conversation->update([
             'assigned_to_user_id' => $userId,
@@ -352,6 +416,10 @@ class ChatAgentController extends Controller
             return response()->json(['error' => 'Conversation not found.'], 404);
         }
 
+        if ($denied = $this->authorizeConversationAccess($conversation)) {
+            return $denied;
+        }
+
         $updates = ['status' => $validated['status']];
         if (isset($validated['priority'])) {
             $updates['priority'] = $validated['priority'];
@@ -391,6 +459,10 @@ class ChatAgentController extends Controller
             return response()->json(['error' => 'Conversation not found.'], 404);
         }
 
+        if ($denied = $this->authorizeConversationAccess($conversation)) {
+            return $denied;
+        }
+
         $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
         if (! $apiKey) {
             return response()->json(['error' => 'Gemini API key is not configured.'], 422);
@@ -426,7 +498,7 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
 
         foreach ($modelsToTry as $model) {
             try {
-                $response = Http::withoutVerifying()->timeout(8)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                $response = Http::timeout(8)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
                     'contents' => [
                         ['parts' => [['text' => $prompt]]],
                     ],
@@ -496,6 +568,10 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
      */
     public function saveCannedResponse(Request $request): JsonResponse
     {
+        if (! Auth::user()?->isAdmin()) {
+            return response()->json(['error' => 'Unauthorized. Only Admins can manage canned responses.'], 403);
+        }
+
         $id = $request->input('id');
         $validated = $request->validate([
             'shortcut' => ['required', 'string', 'max:50'],
@@ -532,6 +608,10 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
      */
     public function deleteCannedResponse(Request $request, int $id): JsonResponse
     {
+        if (! Auth::user()?->isAdmin()) {
+            return response()->json(['error' => 'Unauthorized. Only Admins can delete canned responses.'], 403);
+        }
+
         $canned = ChatCannedResponse::find($id);
         if ($canned) {
             $canned->delete();
@@ -549,18 +629,22 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
      */
     public function streamEvents(Request $request): StreamedResponse|JsonResponse
     {
-        if (! Auth::check()) {
+        /** @var User|null $currentUser */
+        $currentUser = Auth::user();
+        if (! $currentUser) {
             return response()->json(['error' => 'Unauthenticated.'], 401);
         }
 
         $lastCheckedId = (int) $request->query('last_message_id', 0);
+        $isAdmin = $currentUser->isAdmin();
+        $currentUserId = $currentUser->id;
 
         // Immediately close session to prevent blocking concurrent HTTP requests
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
         }
 
-        return response()->stream(function () use ($lastCheckedId) {
+        return response()->stream(function () use ($lastCheckedId, $isAdmin, $currentUserId) {
             if (session_status() === PHP_SESSION_ACTIVE) {
                 session_write_close();
             }
@@ -579,13 +663,18 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
                     break;
                 }
 
-                // Query new messages across conversations
-                $newMessages = ChatMessage::query()
+                // Query new messages across accessible conversations
+                $msgQuery = ChatMessage::query()
                     ->with('conversation:id,uuid,visitor_name,status,assigned_to_user_id')
                     ->where('id', '>', $currentLastId)
-                    ->orderBy('id', 'asc')
-                    ->take(10)
-                    ->get();
+                    ->orderBy('id', 'asc');
+                if (! $isAdmin) {
+                    $msgQuery->whereHas('conversation', function ($q) use ($currentUserId): void {
+                        $q->where('assigned_to_user_id', $currentUserId)
+                            ->orWhereNull('assigned_to_user_id');
+                    });
+                }
+                $newMessages = $msgQuery->take(10)->get();
 
                 if ($newMessages->isNotEmpty()) {
                     $currentLastId = $newMessages->last()->id;

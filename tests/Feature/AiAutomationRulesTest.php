@@ -2,18 +2,25 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Session;
 use Tests\TestCase;
 
 class AiAutomationRulesTest extends TestCase
 {
+    use RefreshDatabase;
+
     protected function setUp(): void
     {
         parent::setUp();
         Session::flush();
         Cache::flush();
+        $admin = User::factory()->create(['role' => 'admin', 'status' => 'active']);
+        $this->actingAs($admin);
     }
 
     public function test_can_fetch_default_ai_automation_rules(): void
@@ -106,6 +113,7 @@ class AiAutomationRulesTest extends TestCase
 
     public function test_multi_profile_report_endpoint_requires_auth(): void
     {
+        Auth::logout();
         $response = $this->getJson('/api/gbp/multi-profile-report');
 
         $response->assertStatus(401)

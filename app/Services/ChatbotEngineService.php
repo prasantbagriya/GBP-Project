@@ -342,7 +342,7 @@ Your Reply:";
 
         foreach ($modelsToTry as $model) {
             try {
-                $response = Http::withoutVerifying()->timeout(8)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                $response = Http::timeout(8)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
                     'contents' => [
                         ['parts' => [['text' => $prompt]]],
                     ],

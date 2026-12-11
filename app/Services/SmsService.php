@@ -41,7 +41,10 @@ class SmsService
         $formattedPhone = self::formatPhoneNumber($phone);
         $smsContent = "Your Prince Edu Hub verification OTP is {$otp}. Valid for 15 minutes. Do not share this code with anyone.";
 
-        Log::info("SMS OTP triggered for {$formattedPhone}: {$otp}");
+        $maskedPhone = strlen($formattedPhone) > 4
+            ? str_repeat('*', strlen($formattedPhone) - 4).substr($formattedPhone, -4)
+            : '****';
+        Log::info("SMS OTP triggered for {$maskedPhone}");
 
         // 1. Try Brevo (Sendinblue) Transactional SMS API
         $brevoApiKey = config('services.brevo.api_key') ?: env('BREVO_API_KEY', env('BREVO_KEY'));

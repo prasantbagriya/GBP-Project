@@ -38,28 +38,7 @@ import {
 } from 'lucide-react';
 import { PanelUser, TeamMember } from '../types';
 
-const WING_PRESETS = [
-  'Prince Hospital',
-  'Prince NDA Academy - NDA (UPSC + SSB)',
-  'PCP Sikar (Prime Branch)',
-  'Floreto World School, Sikar',
-  'Prince College Sikar',
-  'Prince Academy of Higher Education',
-  'Prince RBSE School - Palwas Road Campus',
-  'Prince Defence Academy',
-  'Prince Sainik School',
-  'Prince RBSE School - Piprali Road Campus',
-  'Prince Lotus Valley School - Palwas Road Campus',
-  'PCP Piprali Road',
-  'PCP Jaipur',
-  'Prince School - Palwas Road',
-  'Prince Academy - Palwas Road',
-  'Prince Eduhub - Palwas Road',
-  'Prince School - Piprali Road',
-  'Prince College - Palwas Road',
-  'Prince IIT & NEET - Piprali Road',
-  'Prince Hospital & Emergency - Palwas Road',
-];
+const WING_PRESETS: string[] = [];
 
 interface TeamManagementProps {
   currentUser: PanelUser | null;

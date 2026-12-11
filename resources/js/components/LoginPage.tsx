@@ -155,6 +155,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         throw new Error(data.message || data.error || 'Authentication failed. Please verify credentials.');
       }
 
+      if (data.csrf_token) {
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        if (meta) {
+          meta.setAttribute('content', data.csrf_token);
+        }
+      }
+
       onLoginSuccess(data.user);
     } catch (err: any) {
       setError(err.message || 'Login failed. Please check your credentials.');
@@ -382,7 +389,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@princeeduhub.com or +91 7877217768"
+                    placeholder="staff@example.com or +91 98XXXXXXXX"
                     className="w-full pl-9 pr-3.5 py-2 bg-white hover:bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-slate-900 placeholder-slate-400 text-xs sm:text-sm focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600/20 transition-colors shadow-2xs"
                   />
                 </div>

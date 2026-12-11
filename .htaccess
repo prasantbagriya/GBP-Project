@@ -1,7 +1,16 @@
+Options -Indexes
 DirectoryIndex index.php index.html
+
+<FilesMatch "(^\.|^composer\.(json|lock)$|^package(-lock)?\.json$|\.(zip|tar|gz|rar|7z|sql|sqlite|sqlite3|bak|log|sh)$)">
+    Require all denied
+</FilesMatch>
 
 <IfModule mod_rewrite.c>
     RewriteEngine On
+
+    # Block dotfiles and sensitive project archives/dumps
+    RewriteRule ^\. - [F,L]
+    RewriteRule \.(zip|sql|sqlite|sqlite3|bak|log)$ - [F,L,NC]
 
     # Force index.html to load index.php
     RewriteRule ^index\.html$ / [R=301,L]

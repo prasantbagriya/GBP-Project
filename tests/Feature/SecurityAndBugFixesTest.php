@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Http\Controllers\GoogleBusinessController;
 use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -13,6 +14,16 @@ use Tests\TestCase;
 
 class SecurityAndBugFixesTest extends TestCase
 {
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Cache::flush();
+        $admin = User::factory()->create(['role' => 'admin', 'status' => 'active']);
+        $this->actingAs($admin);
+    }
+
     public function test_upload_post_image_rejects_executable_php_script(): void
     {
         $maliciousFile = UploadedFile::fake()->create('exploit.php', 10, 'text/x-php');

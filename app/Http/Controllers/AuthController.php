@@ -12,13 +12,14 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class AuthController extends Controller
 {
     /**
      * Ensure at least one default super admin user exists if the database is empty.
      */
-    public static function ensureDefaultAdmin(): User
+    public static function ensureDefaultAdmin(): ?User
     {
         // Self-heal: ensure users table has required role, status, and assigned_wing columns
         try {
@@ -45,7 +46,10 @@ class AuthController extends Controller
             Log::warning('Auto-migration for users columns skipped: '.$e->getMessage());
         }
 
-        $defaultPassword = (string) (env('ADMIN_INITIAL_PASSWORD') ?: 'Prince@Edu2026#');
+        $defaultPassword = (string) env('ADMIN_INITIAL_PASSWORD', '');
+        if ($defaultPassword === '') {
+            return null;
+        }
 
         try {
             User::firstOrCreate(
@@ -95,11 +99,6 @@ class AuthController extends Controller
      */
     public function me(Request $request): JsonResponse
     {
-        // Auto-seed default admin if no admin user exists
-        if (User::where('role', 'admin')->count() === 0) {
-            self::ensureDefaultAdmin();
-        }
-
         if (! Auth::check()) {
             return response()->json([
                 'authenticated' => false,
@@ -167,8 +166,7 @@ class AuthController extends Controller
         } else {
             $digits = preg_replace('/[^0-9]/', '', $input);
             $user = User::where(function ($q) use ($input, $digits) {
-                $q->where('phone', $input)
-                    ->orWhere('phone', 'like', '%'.$digits);
+                $q->where('phone', $input);
                 if (strlen($digits) >= 10) {
                     $last10 = substr($digits, -10);
                     $q->orWhere('phone', 'like', '%'.$last10);
@@ -176,7 +174,29 @@ class AuthController extends Controller
             })->first();
         }
 
+        $lockScope = $user ? ('user_'.$user->id) : ('ident_'.sha1(strtolower($input)));
+        $attemptsKey = 'login_attempts_'.$lockScope;
+        $lockKey = 'login_lock_'.$lockScope;
+
+        if (Cache::has($lockKey)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Too many failed login attempts. Please try again in 15 minutes or use Forgot Password.',
+            ], 429);
+        }
+
         if (! $user || ! Hash::check($password, $user->password)) {
+            $attempts = ((int) Cache::get($attemptsKey, 0)) + 1;
+            Cache::put($attemptsKey, $attempts, now()->addMinutes(15));
+            if ($attempts >= 8) {
+                Cache::put($lockKey, true, now()->addMinutes(15));
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Too many failed login attempts. Account sign-in temporarily locked for 15 minutes.',
+                ], 429);
+            }
+
             return response()->json([
                 'success' => false,
                 'message' => 'Invalid email/phone or password. Please try again.',
@@ -190,11 +210,15 @@ class AuthController extends Controller
             ], 403);
         }
 
+        Cache::forget($attemptsKey);
+        Cache::forget($lockKey);
+
         $request->session()->forget(['google_token', 'location_v4_map', 'store_hours']);
 
         // Log the user in
         Auth::login($user, $remember);
         $request->session()->regenerate();
+        $request->session()->put('auth_pwd_hash', sha1((string) $user->getAuthPassword()));
 
         $user->forceFill([
             'last_login_at' => now(),
@@ -203,6 +227,7 @@ class AuthController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Login successful',
+            'csrf_token' => csrf_token(),
             'user' => [
                 'id' => $user->id,
                 'name' => $user->name,
@@ -340,7 +365,7 @@ class AuthController extends Controller
             'phone' => $maskedPhone,
             'email_sent' => $emailSent,
             'sms_sent' => $smsSent,
-            'debug_otp' => app()->environment('local', 'testing') ? $otp : null,
+            'debug_otp' => app()->environment('testing') ? $otp : null,
         ]);
     }
 
@@ -367,10 +392,12 @@ class AuthController extends Controller
         } else {
             $digits = preg_replace('/[^0-9]/', '', $input);
             $user = User::where(function ($q) use ($input, $digits) {
-                $q->where('phone', $input)
-                    ->orWhere('phone', '+91'.$digits)
-                    ->orWhere('phone', '+91 '.$digits)
-                    ->orWhere('phone', $digits);
+                $q->where('phone', $input);
+                if (strlen($digits) >= 6) {
+                    $q->orWhere('phone', '+91'.$digits)
+                        ->orWhere('phone', '+91 '.$digits)
+                        ->orWhere('phone', $digits);
+                }
                 if (strlen($digits) >= 10) {
                     $last10 = substr($digits, -10);
                     $q->orWhere('phone', 'like', '%'.$last10);
@@ -383,6 +410,13 @@ class AuthController extends Controller
                 'success' => false,
                 'message' => 'User account not found.',
             ], 404);
+        }
+
+        if ($user->status === 'inactive') {
+            return response()->json([
+                'success' => false,
+                'message' => 'This account has been deactivated. Please contact your administrator.',
+            ], 403);
         }
 
         // Check OTP from user id cache or identifier cache
@@ -398,7 +432,7 @@ class AuthController extends Controller
         $attemptsKey = 'pwd_reset_attempts_user_'.$user->id;
         $attempts = (int) Cache::get($attemptsKey, 0);
 
-        if (! $cachedOtp || $cachedOtp !== $enteredOtp) {
+        if (! $cachedOtp || ! hash_equals((string) $cachedOtp, $enteredOtp)) {
             $attempts++;
             Cache::put($attemptsKey, $attempts, now()->addMinutes(15));
 
@@ -427,19 +461,27 @@ class AuthController extends Controller
 
         $user->forceFill([
             'password' => Hash::make($newPassword),
+            'remember_token' => Str::random(60),
         ])->save();
 
-        // Clear OTP caches
+        // Clear OTP & login lockout caches
         Cache::forget('pwd_reset_otp_user_'.$user->id);
         Cache::forget('pwd_reset_otp_'.strtolower($user->email));
         Cache::forget('pwd_reset_otp_'.strtolower($input));
         if (! empty($user->phone)) {
             Cache::forget('pwd_reset_otp_'.preg_replace('/[^0-9]/', '', $user->phone));
         }
+        Cache::forget('login_attempts_user_'.$user->id);
+        Cache::forget('login_lock_user_'.$user->id);
+        if (! empty($user->email)) {
+            Cache::forget('login_attempts_ident_'.sha1(strtolower($user->email)));
+            Cache::forget('login_lock_ident_'.sha1(strtolower($user->email)));
+        }
 
         // Auto login user upon successful password reset
         Auth::login($user, true);
         $request->session()->regenerate();
+        $request->session()->put('auth_pwd_hash', sha1((string) $user->getAuthPassword()));
 
         return response()->json([
             'success' => true,
@@ -471,6 +513,7 @@ class AuthController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Logged out successfully',
+            'csrf_token' => csrf_token(),
         ]);
     }
 }

@@ -35,7 +35,8 @@ import {
   getAssignedStaffBracket, 
   getAssignedStaffPhone, 
   formatPhoneWithPlus91, 
-  OFFICIAL_REVIEW_TEAM 
+  OFFICIAL_REVIEW_TEAM,
+  registerProfileStaffMetadata 
 } from '../utils/reviewTeam';
 
 const STORAGE_KEY_DESELECTED_PROFILES = 'gbp_whatsapp_deselected_profiles';
@@ -82,9 +83,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
   const [customNote, setCustomNote] = useState('');
-  const [targetPhone, setTargetPhone] = useState('+91 7296989764');
+  const [targetPhone, setTargetPhone] = useState('');
   const [savedPhoneNumbers, setSavedPhoneNumbers] = useState<string[]>(() => {
-    const teamPhones = OFFICIAL_REVIEW_TEAM.map(m => m.phone);
+    const teamPhones = OFFICIAL_REVIEW_TEAM.map(m => m.phone).filter(Boolean);
     try {
       const stored = localStorage.getItem('gbp_whatsapp_saved_phones');
       if (stored) {
@@ -171,6 +172,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       if (res.ok) {
         const data: MultiProfileReportData = await res.json();
         if (data.locations) {
+          registerProfileStaffMetadata(data.locations);
           // Strict Profile Isolation: Non-admin members ONLY see their assigned profile
           if (currentUser && currentUser.role !== 'admin') {
             data.locations = data.locations.filter(l => isItemAllowedForMember(l.title || '', l.id || l.name || '', currentUser));

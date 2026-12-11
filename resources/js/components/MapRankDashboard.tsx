@@ -40,27 +40,12 @@ interface MapRankDashboardProps {
 }
 
 const CITY_PRESETS = [
-  { label: 'Sikar, RJ', lat: 27.6094, lng: 75.1398 },
   { label: 'Jaipur, RJ', lat: 26.9124, lng: 75.7873 },
   { label: 'New Delhi', lat: 28.6139, lng: 77.2090 },
   { label: 'Mumbai', lat: 19.0760, lng: 72.8777 },
 ];
 
-const PROFILE_COORDINATE_PRESETS: Array<{ match: string; lat: number; lng: number }> = [
-  { match: 'prince hospital', lat: 27.591019, lng: 75.171683 },
-  { match: 'prince nda academy', lat: 27.605356, lng: 75.103899 },
-  { match: 'pcp sikar', lat: 27.623354, lng: 75.164282 },
-  { match: 'floreto world school', lat: 27.605277, lng: 75.105416 },
-  { match: 'prince college sikar', lat: 27.605356, lng: 75.103899 },
-  { match: 'prince academy of higher education', lat: 27.605356, lng: 75.103899 },
-  { match: 'palwas road campus', lat: 27.606005, lng: 75.104826 },
-  { match: 'prince defence academy', lat: 27.603604, lng: 75.095292 },
-  { match: 'prince sainik school', lat: 27.604500, lng: 75.101200 },
-  { match: 'piprali road campus', lat: 27.628075, lng: 75.179248 },
-  { match: 'prince lotus valley', lat: 27.606005, lng: 75.104826 },
-  { match: 'pcp jaipur', lat: 26.915458, lng: 75.818982 },
-  { match: 'prince medical college', lat: 27.605800, lng: 75.106500 },
-];
+const PROFILE_COORDINATE_PRESETS: Array<{ match: string; lat: number; lng: number }> = [];
 
 function getPresetCoordsForBusiness(businessName?: string): { lat: number; lng: number } | null {
   if (!businessName) return null;

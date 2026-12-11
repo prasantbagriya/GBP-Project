@@ -22,6 +22,7 @@ interface ChatManagerProps {
 }
 
 export const ChatManager: React.FC<ChatManagerProps> = ({ panelUser }) => {
+  const isAdmin = panelUser?.role === 'admin';
   const [activeSubTab, setActiveSubTab] = useState<'inbox' | 'builder' | 'widget' | 'canned' | 'analytics'>('inbox');
 
   return (
@@ -59,55 +60,59 @@ export const ChatManager: React.FC<ChatManagerProps> = ({ panelUser }) => {
             Live inbox
           </button>
 
-          <button
-            onClick={() => setActiveSubTab('builder')}
-            className={`px-3 py-1.5 rounded-md text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeSubTab === 'builder' ? 'bg-indigo-600 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 font-medium'
-            }`}
-          >
-            <Workflow className="w-3.5 h-3.5" />
-            Flow builder
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                onClick={() => setActiveSubTab('builder')}
+                className={`px-3 py-1.5 rounded-md text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  activeSubTab === 'builder' ? 'bg-indigo-600 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 font-medium'
+                }`}
+              >
+                <Workflow className="w-3.5 h-3.5" />
+                Flow builder
+              </button>
 
-          <button
-            onClick={() => setActiveSubTab('widget')}
-            className={`px-3 py-1.5 rounded-md text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeSubTab === 'widget' ? 'bg-indigo-600 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 font-medium'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            Widget & embed
-          </button>
+              <button
+                onClick={() => setActiveSubTab('widget')}
+                className={`px-3 py-1.5 rounded-md text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  activeSubTab === 'widget' ? 'bg-indigo-600 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 font-medium'
+                }`}
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                Widget & embed
+              </button>
 
-          <button
-            onClick={() => setActiveSubTab('canned')}
-            className={`px-3 py-1.5 rounded-md text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeSubTab === 'canned' ? 'bg-indigo-600 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 font-medium'
-            }`}
-          >
-            <Bookmark className="w-3.5 h-3.5" />
-            Canned replies
-          </button>
+              <button
+                onClick={() => setActiveSubTab('canned')}
+                className={`px-3 py-1.5 rounded-md text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  activeSubTab === 'canned' ? 'bg-indigo-600 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 font-medium'
+                }`}
+              >
+                <Bookmark className="w-3.5 h-3.5" />
+                Canned replies
+              </button>
 
-          <button
-            onClick={() => setActiveSubTab('analytics')}
-            className={`px-3 py-1.5 rounded-md text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeSubTab === 'analytics' ? 'bg-indigo-600 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 font-medium'
-            }`}
-          >
-            <BarChart2 className="w-3.5 h-3.5" />
-            Analytics
-          </button>
+              <button
+                onClick={() => setActiveSubTab('analytics')}
+                className={`px-3 py-1.5 rounded-md text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  activeSubTab === 'analytics' ? 'bg-indigo-600 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 font-medium'
+                }`}
+              >
+                <BarChart2 className="w-3.5 h-3.5" />
+                Analytics
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {/* Active Sub-Tab Content */}
       <div className="w-full">
         {activeSubTab === 'inbox' && <ChatInbox panelUser={panelUser} />}
-        {activeSubTab === 'builder' && <FlowBuilder />}
-        {activeSubTab === 'widget' && <WidgetCustomizer />}
-        {activeSubTab === 'canned' && <CannedResponsesManager />}
-        {activeSubTab === 'analytics' && <ChatAnalyticsView />}
+        {isAdmin && activeSubTab === 'builder' && <FlowBuilder />}
+        {isAdmin && activeSubTab === 'widget' && <WidgetCustomizer />}
+        {isAdmin && activeSubTab === 'canned' && <CannedResponsesManager />}
+        {isAdmin && activeSubTab === 'analytics' && <ChatAnalyticsView />}
       </div>
     </div>
   );

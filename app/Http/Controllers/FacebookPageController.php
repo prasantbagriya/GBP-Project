@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\FacebookPage;
+use App\Models\User;
 use App\Services\FacebookApiService;
 use Exception;
 use Illuminate\Http\JsonResponse;
@@ -12,6 +13,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class FacebookPageController extends Controller
 {
@@ -20,17 +22,56 @@ class FacebookPageController extends Controller
     ) {}
 
     /**
+     * Authorize access to a connected Facebook Page for admins or matching wing members.
+     */
+    protected function authorizePage(FacebookPage $page, bool $requireAdmin = false): ?JsonResponse
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        if ($user->isAdmin()) {
+            return null;
+        }
+
+        if ($requireAdmin) {
+            return response()->json(['error' => 'Unauthorized: Admin access required.'], 403);
+        }
+
+        if ((int) $page->user_id === (int) $user->id || $user->canAccessLocation((string) $page->name)) {
+            return null;
+        }
+
+        return response()->json(['error' => 'Unauthorized: You do not have access to this Facebook page.'], 403);
+    }
+
+    /**
      * Get system connection status & list of connected Facebook Pages.
      */
     public function status(): JsonResponse
     {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
         $pages = FacebookPage::query()
             ->orderBy('id', 'asc')
             ->get();
 
+        if (! $user->isAdmin()) {
+            $pages = $pages->filter(function (FacebookPage $page) use ($user): bool {
+                return (int) $page->user_id === (int) $user->id
+                    || $user->canAccessLocation((string) $page->name);
+            })->values();
+        }
+
         return response()->json([
             'configured' => $this->fbApi->isConfigured(),
-            'app_id' => config('services.facebook.app_id') ?: env('FACEBOOK_APP_ID'),
+            'app_id' => $user->isAdmin() ? (config('services.facebook.app_id') ?: env('FACEBOOK_APP_ID')) : null,
             'pages_count' => $pages->count(),
             'pages' => $pages,
             'has_pages' => $pages->isNotEmpty(),
@@ -40,8 +81,12 @@ class FacebookPageController extends Controller
     /**
      * Get Facebook OAuth authorization redirect URL.
      */
-    public function getAuthUrl(): JsonResponse
+    public function getAuthUrl(Request $request): JsonResponse
     {
+        if (! Auth::user()?->isAdmin()) {
+            return response()->json(['error' => 'Unauthorized. Only Admins can connect Facebook pages.'], 403);
+        }
+
         if (! $this->fbApi->isConfigured()) {
             return response()->json([
                 'success' => false,
@@ -49,9 +94,12 @@ class FacebookPageController extends Controller
             ], 422);
         }
 
+        $state = Str::random(40);
+        $request->session()->put('fb_oauth_state', $state);
+
         return response()->json([
             'success' => true,
-            'url' => $this->fbApi->getAuthUrl(),
+            'url' => $this->fbApi->getAuthUrl($state),
         ]);
     }
 
@@ -60,6 +108,16 @@ class FacebookPageController extends Controller
      */
     public function handleCallback(Request $request): RedirectResponse
     {
+        if (! Auth::user()?->isAdmin()) {
+            return redirect('/?tab=facebook&status=error&message='.urlencode('Unauthorized. Admin session required.'));
+        }
+
+        $expectedState = (string) $request->session()->pull('fb_oauth_state', '');
+        $providedState = (string) $request->query('state', '');
+        if ($expectedState === '' || $providedState === '' || ! hash_equals($expectedState, $providedState)) {
+            return redirect('/?tab=facebook&status=error&message='.urlencode('Invalid OAuth state parameter.'));
+        }
+
         $code = $request->query('code');
         $error = $request->query('error_description') ?: $request->query('error');
 
@@ -206,6 +264,9 @@ class FacebookPageController extends Controller
     public function getPageDetails(int $id): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         try {
             $live = $this->fbApi->getPageDetails($page->page_id, $page->access_token);
@@ -282,6 +343,9 @@ class FacebookPageController extends Controller
     public function getPosts(Request $request, int $id): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
         $limit = min((int) $request->query('limit', 25), 50);
         $after = $request->query('after');
 
@@ -308,6 +372,9 @@ class FacebookPageController extends Controller
     public function createPost(Request $request, int $id): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         $validated = $request->validate([
             'message' => ['nullable', 'string'],
@@ -375,6 +442,9 @@ class FacebookPageController extends Controller
     public function updatePost(Request $request, int $id, string $postId): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         $validated = $request->validate([
             'message' => ['required', 'string'],
@@ -401,6 +471,9 @@ class FacebookPageController extends Controller
     public function deletePost(int $id, string $postId): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         try {
             $this->fbApi->deletePost($postId, $page->access_token);
@@ -423,6 +496,9 @@ class FacebookPageController extends Controller
     public function getComments(Request $request, int $id, string $postId): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         try {
             $comments = $this->fbApi->getPostComments($postId, $page->access_token);
@@ -446,6 +522,9 @@ class FacebookPageController extends Controller
     public function replyComment(Request $request, int $id, string $commentId): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         $validated = $request->validate([
             'message' => ['required', 'string'],
@@ -473,6 +552,9 @@ class FacebookPageController extends Controller
     public function hideComment(Request $request, int $id, string $commentId): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
         $hide = $request->boolean('is_hidden', true);
 
         try {
@@ -496,6 +578,9 @@ class FacebookPageController extends Controller
     public function deleteComment(int $id, string $commentId): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         try {
             $this->fbApi->deleteComment($commentId, $page->access_token);
@@ -518,6 +603,9 @@ class FacebookPageController extends Controller
     public function likeComment(int $id, string $commentId): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         try {
             $this->fbApi->likeComment($commentId, $page->access_token);
@@ -545,6 +633,16 @@ class FacebookPageController extends Controller
             'tone' => ['nullable', 'string'],
             'businessName' => ['nullable', 'string'],
         ]);
+
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+        $businessName = trim($validated['businessName'] ?? 'our organization');
+        if (! $user->isAdmin() && ! $user->canAccessLocation($businessName)) {
+            return response()->json(['error' => 'Unauthorized access to this profile.'], 403);
+        }
 
         $comment = trim($validated['comment']);
         $userName = trim($validated['userName'] ?? '');
@@ -635,9 +733,18 @@ class FacebookPageController extends Controller
             'language' => ['nullable', 'string'],
         ]);
 
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+        $businessName = trim($validated['businessName'] ?? 'our business');
+        if (! $user->isAdmin() && ! $user->canAccessLocation($businessName)) {
+            return response()->json(['error' => 'Unauthorized access to this profile.'], 403);
+        }
+
         $topic = trim($validated['topic']);
         $tone = $validated['tone'] ?? 'Engaging & Professional';
-        $businessName = trim($validated['businessName'] ?? 'our business');
         $lang = $validated['language'] ?? 'English & Hinglish';
 
         $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
@@ -699,6 +806,9 @@ class FacebookPageController extends Controller
     public function getConversations(Request $request, int $id): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         try {
             $conversations = $this->fbApi->getPageConversations($page->page_id, $page->access_token);
@@ -722,6 +832,9 @@ class FacebookPageController extends Controller
     public function getMessages(Request $request, int $id, string $conversationId): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         try {
             $messages = $this->fbApi->getConversationMessages($conversationId, $page->access_token);
@@ -745,6 +858,9 @@ class FacebookPageController extends Controller
     public function sendMessage(Request $request, int $id): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         $validated = $request->validate([
             'recipient_id' => ['required', 'string'],
@@ -773,6 +889,9 @@ class FacebookPageController extends Controller
     public function getInsights(Request $request, int $id): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
         $period = $request->query('period', 'day');
 
         try {
@@ -797,6 +916,9 @@ class FacebookPageController extends Controller
     public function getRules(int $id): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page)) {
+            return $denied;
+        }
 
         $defaultRules = [
             'auto_reply_enabled' => false,
@@ -821,6 +943,9 @@ class FacebookPageController extends Controller
     public function updateRules(Request $request, int $id): JsonResponse
     {
         $page = FacebookPage::findOrFail($id);
+        if ($denied = $this->authorizePage($page, true)) {
+            return $denied;
+        }
 
         $validated = $request->validate([
             'auto_reply_enabled' => ['required', 'boolean'],

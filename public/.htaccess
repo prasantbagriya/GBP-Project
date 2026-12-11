@@ -1,7 +1,16 @@
+Options -Indexes
 DirectoryIndex index.php index.html
+
+<FilesMatch "\.(zip|sql|sqlite|sqlite3|bak|log)$">
+    Require all denied
+</FilesMatch>
 
 <IfModule mod_rewrite.c>
     RewriteEngine On
+
+    # Block direct web access to dotfiles and archive/sql dumps
+    RewriteRule ^\.(?!well-known/) - [F,L]
+    RewriteRule \.(zip|sql|sqlite|sqlite3|bak|log)$ - [F,L,NC]
 
     # If index.html requested, rewrite to index.php
     RewriteRule ^index\.html$ index.php [L]

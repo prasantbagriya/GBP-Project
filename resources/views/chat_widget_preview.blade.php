@@ -871,7 +871,16 @@
                 if (msg.metadata && msg.metadata.reply_to) {
                     var quoteBox = document.createElement('div');
                     quoteBox.className = 'coss-quote-preview';
-                    quoteBox.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 10 20 15 15 20"></polyline><path d="M4 4v7a4 4 0 0 0 4 4h12"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (msg.metadata.reply_to.author ? '<strong>' + msg.metadata.reply_to.author + ': </strong>' : '') + (msg.metadata.reply_to.text || '') + '</span>';
+                    quoteBox.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 10 20 15 15 20"></polyline><path d="M4 4v7a4 4 0 0 0 4 4h12"></path></svg>';
+                    var quoteSpan = document.createElement('span');
+                    quoteSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                    if (msg.metadata.reply_to.author) {
+                        var authorStrong = document.createElement('strong');
+                        authorStrong.textContent = String(msg.metadata.reply_to.author) + ': ';
+                        quoteSpan.appendChild(authorStrong);
+                    }
+                    quoteSpan.appendChild(document.createTextNode(String(msg.metadata.reply_to.text || '')));
+                    quoteBox.appendChild(quoteSpan);
                     if (msg.metadata.reply_to.id) {
                         quoteBox.onclick = function() {
                             var t = document.getElementById(msg.metadata.reply_to.id);
@@ -936,7 +945,12 @@
 
                 // Add Reaction helper
                 function addReaction(emoji) {
-                    var existingChip = reactionsRow.querySelector('[data-emoji="' + emoji + '"]');
+                    var existingChip = null;
+                    reactionsRow.querySelectorAll('[data-emoji]').forEach(function(el) {
+                        if (el.getAttribute('data-emoji') === emoji) {
+                            existingChip = el;
+                        }
+                    });
                     if (existingChip) {
                         var countSpan = existingChip.querySelector('.count');
                         var count = parseInt(countSpan.innerText, 10) || 1;
@@ -958,7 +972,13 @@
                         chip.type = 'button';
                         chip.className = 'coss-reaction-chip active';
                         chip.setAttribute('data-emoji', emoji);
-                        chip.innerHTML = '<span>' + emoji + '</span><span class="count">1</span>';
+                        var emNode = document.createElement('span');
+                        emNode.textContent = emoji;
+                        var cntNode = document.createElement('span');
+                        cntNode.className = 'count';
+                        cntNode.textContent = '1';
+                        chip.appendChild(emNode);
+                        chip.appendChild(cntNode);
                         chip.onclick = function() {
                             addReaction(emoji);
                         };
@@ -1023,7 +1043,10 @@
                     msg.metadata.buttons.forEach(function(b) {
                         var btn = document.createElement('button');
                         btn.className = 'coss-choice-chip';
-                        btn.innerHTML = '<span>' + (b.text || '') + '</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>';
+                        var btnLabel = document.createElement('span');
+                        btnLabel.textContent = b.text || '';
+                        btn.appendChild(btnLabel);
+                        btn.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>');
                         btn.onclick = function() {
                             sendPayload(b.text, b.id || b.targetNodeId);
                             btnBox.style.pointerEvents = 'none';
@@ -1161,12 +1184,13 @@
             }
 
             function submitRating(rating) {
-                if (!conversationUuid) return;
+                if (!conversationUuid || !visitorToken) return;
                 fetch('/api/chat/public/feedback', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         conversation_uuid: conversationUuid,
+                        visitor_token: visitorToken,
                         rating: rating
                     })
                 });
@@ -1175,8 +1199,8 @@
             // Polling sync
             function startPolling() {
                 setInterval(function() {
-                    if (!conversationUuid) return;
-                    fetch('/api/chat/public/sync?conversation_uuid=' + encodeURIComponent(conversationUuid) + '&after_id=' + lastMessageId)
+                    if (!conversationUuid || !visitorToken) return;
+                    fetch('/api/chat/public/sync?conversation_uuid=' + encodeURIComponent(conversationUuid) + '&visitor_token=' + encodeURIComponent(visitorToken) + '&after_id=' + lastMessageId)
                     .then(function(res) { return res.json(); })
                     .then(function(data) {
                         if (data.success && data.messages) {

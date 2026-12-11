@@ -53,6 +53,21 @@ class FacebookApiService
     }
 
     /**
+     * Validate a Meta Graph API object identifier to prevent path traversal or query injection.
+     *
+     * @throws Exception
+     */
+    protected function assertValidGraphId(string $id, string $label = 'Graph resource ID'): string
+    {
+        $clean = trim($id);
+        if ($clean === '' || str_contains($clean, '..') || preg_match('/^[A-Za-z0-9_.:-]{1,128}$/', $clean) !== 1) {
+            throw new Exception("Invalid {$label} format.");
+        }
+
+        return $clean;
+    }
+
+    /**
      * Generate Facebook OAuth authorization URL.
      */
     public function getAuthUrl(string $state = ''): string
@@ -168,6 +183,7 @@ class FacebookApiService
      */
     public function getPageDetails(string $pageId, string $pageAccessToken): array
     {
+        $pageId = $this->assertValidGraphId($pageId, 'page ID');
         // Fetch rich page fields; omit deprecated fields like single_line_address in Graph API v21.0
         $fields = 'id,name,about,description,category,phone,emails,website,hours,cover,picture{url},fan_count,followers_count,link';
         $response = Http::get("{$this->baseUrl}/{$pageId}", [
@@ -204,6 +220,7 @@ class FacebookApiService
      */
     public function updatePageDetails(string $pageId, string $pageAccessToken, array $fields): array
     {
+        $pageId = $this->assertValidGraphId($pageId, 'page ID');
         $payload = array_filter($fields, fn ($v) => ! is_null($v));
 
         if (isset($payload['hours']) && is_array($payload['hours'])) {
@@ -231,6 +248,7 @@ class FacebookApiService
      */
     public function getPagePosts(string $pageId, string $pageAccessToken, int $limit = 25, ?string $after = null): array
     {
+        $pageId = $this->assertValidGraphId($pageId, 'page ID');
         $fields = 'id,message,created_time,full_picture,permalink_url,shares,status_type,is_published,scheduled_publish_time,likes.summary(true),comments.summary(true)';
 
         $params = [
@@ -270,6 +288,7 @@ class FacebookApiService
      */
     public function createPost(string $pageId, string $pageAccessToken, array $data): array
     {
+        $pageId = $this->assertValidGraphId($pageId, 'page ID');
         $published = $data['published'] ?? true;
         $scheduledTime = $data['scheduled_publish_time'] ?? null;
 
@@ -340,6 +359,7 @@ class FacebookApiService
      */
     public function updatePost(string $postId, string $pageAccessToken, string $message): array
     {
+        $postId = $this->assertValidGraphId($postId, 'post ID');
         $response = Http::asForm()->post("{$this->baseUrl}/{$postId}", [
             'access_token' => $pageAccessToken,
             'message' => $message,
@@ -360,6 +380,7 @@ class FacebookApiService
      */
     public function deletePost(string $postId, string $pageAccessToken): bool
     {
+        $postId = $this->assertValidGraphId($postId, 'post ID');
         $response = Http::delete("{$this->baseUrl}/{$postId}", [
             'access_token' => $pageAccessToken,
         ]);
@@ -381,6 +402,7 @@ class FacebookApiService
      */
     public function getPostComments(string $postId, string $pageAccessToken, int $limit = 50): array
     {
+        $postId = $this->assertValidGraphId($postId, 'post ID');
         $fields = 'id,from{id,name,picture},message,created_time,like_count,comment_count,attachment,is_hidden,comments{id,from{id,name,picture},message,created_time,like_count}';
 
         $response = Http::get("{$this->baseUrl}/{$postId}/comments", [
@@ -407,6 +429,7 @@ class FacebookApiService
      */
     public function replyToComment(string $commentId, string $pageAccessToken, string $message): array
     {
+        $commentId = $this->assertValidGraphId($commentId, 'comment ID');
         $response = Http::asForm()->post("{$this->baseUrl}/{$commentId}/comments", [
             'access_token' => $pageAccessToken,
             'message' => $message,
@@ -427,6 +450,7 @@ class FacebookApiService
      */
     public function hideComment(string $commentId, string $pageAccessToken, bool $hide = true): bool
     {
+        $commentId = $this->assertValidGraphId($commentId, 'comment ID');
         $response = Http::asForm()->post("{$this->baseUrl}/{$commentId}", [
             'access_token' => $pageAccessToken,
             'is_hidden' => $hide ? 'true' : 'false',
@@ -447,6 +471,7 @@ class FacebookApiService
      */
     public function deleteComment(string $commentId, string $pageAccessToken): bool
     {
+        $commentId = $this->assertValidGraphId($commentId, 'comment ID');
         $response = Http::delete("{$this->baseUrl}/{$commentId}", [
             'access_token' => $pageAccessToken,
         ]);
@@ -466,6 +491,7 @@ class FacebookApiService
      */
     public function likeComment(string $commentId, string $pageAccessToken): bool
     {
+        $commentId = $this->assertValidGraphId($commentId, 'comment ID');
         $response = Http::asForm()->post("{$this->baseUrl}/{$commentId}/likes", [
             'access_token' => $pageAccessToken,
         ]);
@@ -487,6 +513,7 @@ class FacebookApiService
      */
     public function getPageConversations(string $pageId, string $pageAccessToken, int $limit = 20): array
     {
+        $pageId = $this->assertValidGraphId($pageId, 'page ID');
         $fields = 'id,updated_time,snippet,unread_count,senders{id,name,email}';
 
         $response = Http::get("{$this->baseUrl}/{$pageId}/conversations", [
@@ -512,6 +539,7 @@ class FacebookApiService
      */
     public function getConversationMessages(string $conversationId, string $pageAccessToken, int $limit = 40): array
     {
+        $conversationId = $this->assertValidGraphId($conversationId, 'conversation ID');
         $fields = 'id,created_time,from{id,name,email},to{data},message,attachments{mime_type,name,size,image_data}';
 
         $response = Http::get("{$this->baseUrl}/{$conversationId}/messages", [
@@ -537,9 +565,11 @@ class FacebookApiService
      */
     public function sendMessage(string $pageId, string $pageAccessToken, string $recipientId, string $text): array
     {
+        $pageId = $this->assertValidGraphId($pageId, 'page ID');
+        $recipientId = $this->assertValidGraphId($recipientId, 'recipient ID');
         $response = Http::withHeaders([
             'Content-Type' => 'application/json',
-        ])->post("{$this->baseUrl}/{$pageId}/messages?access_token={$pageAccessToken}", [
+        ])->post("{$this->baseUrl}/{$pageId}/messages?access_token=".rawurlencode($pageAccessToken), [
             'recipient' => ['id' => $recipientId],
             'message' => ['text' => $text],
         ]);
@@ -561,6 +591,7 @@ class FacebookApiService
      */
     public function getPageInsights(string $pageId, string $pageAccessToken, string $period = 'day'): array
     {
+        $pageId = $this->assertValidGraphId($pageId, 'page ID');
         $metrics = 'page_impressions,page_post_engagements,page_fans,page_views_total';
 
         $response = Http::get("{$this->baseUrl}/{$pageId}/insights", [

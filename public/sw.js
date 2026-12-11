@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gbp-sync-v4';
+const CACHE_NAME = 'gbp-sync-v5';
 const PRECACHE_URLS = [
   '/',
   '/login',

@@ -106,7 +106,6 @@
             <!-- Navigation Links -->
             <nav class="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
                 <a href="#features" class="hover:text-indigo-600 transition-colors">Features</a>
-                <a href="#branches" class="hover:text-indigo-600 transition-colors">Institutions</a>
                 <a href="#compliance" class="hover:text-indigo-600 transition-colors">Data safety</a>
                 <a href="/privacy-policy" class="hover:text-indigo-600 transition-colors">Privacy policy</a>
                 <a href="/terms-of-service" class="hover:text-indigo-600 transition-colors">Terms of service</a>
@@ -183,7 +182,7 @@
                         </div>
                         <h3 class="text-base font-bold text-slate-900">Multi-profile review sync</h3>
                         <p class="text-slate-600 text-xs sm:text-sm mt-2 leading-relaxed">
-                            Monitor incoming reviews across PCP Piprali, Prince Hospital, Floreto World School, Prince Defence Academy, and all affiliated campuses in one real-time dashboard.
+                            Monitor incoming reviews across authorized campus and institutional profiles in one real-time dashboard.
                         </p>
                     </div>
 
@@ -212,53 +211,6 @@
                             Automatically export verified review targets, daily ratings, and team progress into authorized Google Spreadsheets for administrative reporting.
                         </p>
                     </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- Managed Institutions Section -->
-        <section id="branches" class="py-16 bg-white border-b border-slate-200">
-            <div class="max-w-6xl mx-auto px-4 sm:px-6">
-                <div class="max-w-2xl mb-12">
-                    <p class="text-xs font-bold uppercase tracking-wider text-indigo-600">Network overview</p>
-                    <h2 class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1 tracking-tight">Affiliated campuses and business profiles</h2>
-                    <p class="text-slate-600 mt-2 text-sm leading-relaxed">
-                        Centralized profile oversight across Sikar and Jaipur educational divisions.
-                    </p>
-                </div>
-
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    @php
-                    $branches = [
-                        ['title' => 'Prince Hospital & Medical Center', 'area' => 'Bajor, Sikar', 'category' => 'Healthcare & Medical'],
-                        ['title' => 'PCP Sikar (Prime Branch / Piprali)', 'area' => 'Palwas & Piprali Road, Sikar', 'category' => 'NEET & IIT-JEE Coaching'],
-                        ['title' => 'Floreto World School', 'area' => 'NH-52, Palwas Road, Sikar', 'category' => 'International K-12 School'],
-                        ['title' => 'Prince Defence Academy (PDA)', 'area' => 'Palwas Road, Sikar', 'category' => 'NDA, Airforce, Navy Training'],
-                        ['title' => 'Prince College Sikar', 'area' => 'Didwana Road, Sikar', 'category' => 'UG / PG Higher Education'],
-                        ['title' => 'Prince Academy of Higher Education', 'area' => 'Palwas Road, Sikar', 'category' => 'CBSE Senior Secondary'],
-                        ['title' => 'Prince RBSE Senior Secondary School', 'area' => 'Palwas Campus, Sikar', 'category' => 'RBSE Board Education'],
-                        ['title' => 'Prince Sainik School', 'area' => 'Palwas Road, Sikar', 'category' => 'Military & Sainik School Prep'],
-                        ['title' => 'PCP Jaipur Campus', 'area' => 'Jaipur, Rajasthan', 'category' => 'Pre-Medical & Engineering'],
-                    ];
-                    @endphp
-
-                    @foreach($branches as $b)
-                    <div class="bg-slate-50/70 p-4 rounded-xl border border-slate-200 flex items-start gap-3 hover:bg-white hover:shadow-2xs transition-all">
-                        <div class="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
-                            <svg class="w-4 h-4 text-indigo-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z"/>
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z"/>
-                            </svg>
-                        </div>
-                        <div class="min-w-0 flex-1">
-                            <h4 class="font-bold text-slate-900 text-sm truncate">{{ $b['title'] }}</h4>
-                            <p class="text-xs text-slate-500 mt-0.5">{{ $b['area'] }}</p>
-                            <span class="inline-block mt-2 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 px-2 py-0.5 rounded shadow-2xs">
-                                {{ $b['category'] }}
-                            </span>
-                        </div>
-                    </div>
-                    @endforeach
                 </div>
             </div>
         </section>
@@ -333,7 +285,7 @@
                         <li><a href="/" class="hover:text-indigo-600 transition-colors">Homepage</a></li>
                         <li><a href="/login" class="text-indigo-600 hover:text-indigo-800 font-bold">Staff portal login</a></li>
                         <li><a href="#features" class="hover:text-indigo-600 transition-colors">Platform features</a></li>
-                        <li><a href="#branches" class="hover:text-indigo-600 transition-colors">Institutions</a></li>
+                        <li><a href="#compliance" class="hover:text-indigo-600 transition-colors">Data safety</a></li>
                     </ul>
                 </div>
 

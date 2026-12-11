@@ -507,9 +507,9 @@ class ChatFlowController extends Controller
             'name' => ['nullable', 'string', 'max:255'],
             'title' => ['required', 'string', 'max:255'],
             'subtitle' => ['nullable', 'string', 'max:500'],
-            'brand_color' => ['required', 'string', 'max:30'],
+            'brand_color' => ['required', 'string', 'max:30', 'regex:/^#[0-9a-fA-F]{3,8}$/'],
             'bot_name' => ['required', 'string', 'max:255'],
-            'avatar_url' => ['nullable', 'string', 'max:1000'],
+            'avatar_url' => ['nullable', 'url', 'max:1000'],
             'launcher_icon' => ['nullable', 'string', 'max:30'],
             'position' => ['required', 'string', 'in:bottom-right,bottom-left'],
             'pre_chat_form_enabled' => ['required', 'boolean'],
@@ -534,6 +534,10 @@ class ChatFlowController extends Controller
      */
     public function getAnalytics(Request $request): JsonResponse
     {
+        if (! Auth::user()?->isAdmin()) {
+            return response()->json(['error' => 'Unauthorized. Only Admins can view chat analytics.'], 403);
+        }
+
         $totalChats = ChatConversation::count();
         $resolvedChats = ChatConversation::whereIn('status', ['resolved', 'closed'])->count();
         $botResolvedChats = ChatConversation::where('status', 'resolved')->whereNull('assigned_to_user_id')->count();

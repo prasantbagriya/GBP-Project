@@ -12,9 +12,11 @@ use App\Models\ChatWidget;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Js;
 
 // Public Homepage Landing (Complies with Google OAuth Verification: No login barrier, links to Privacy Policy & Terms)
 Route::get('/', function (Request $request) {
@@ -52,13 +54,13 @@ Route::view('/terms-of-service', 'legal.terms')->name('legal.terms');
 Route::view('/terms', 'legal.terms')->name('legal.terms.alias');
 Route::view('/data-deletion', 'legal.data_deletion')->name('legal.data_deletion');
 
-// Server DB Setup Route (Runs migrations & seeders via code on the server - Super Admin or Setup Key)
-Route::match(['get', 'post'], '/api/admin/setup-db', function (Request $request) {
+// Server DB Setup Route (Runs migrations & seeders via code on the server - Super Admin or POST Setup Key)
+Route::post('/api/admin/setup-db', function (Request $request) {
     /** @var User|null $currentUser */
     $currentUser = Auth::user();
-    $expectedKey = config('app.admin_setup_key') ?: env('ADMIN_SETUP_KEY');
-    $providedKey = (string) $request->input('key', $request->query('key', ''));
-    $hasValidKey = ! empty($expectedKey) && hash_equals((string) $expectedKey, $providedKey);
+    $expectedKey = (string) (config('app.admin_setup_key') ?: env('ADMIN_SETUP_KEY', ''));
+    $providedKey = (string) ($request->header('X-Admin-Setup-Key') ?: $request->input('key', ''));
+    $hasValidKey = strlen($expectedKey) >= 24 && hash_equals($expectedKey, $providedKey);
 
     if (! $hasValidKey && (! $currentUser || ! $currentUser->isAdmin())) {
         return response()->json(['error' => 'Forbidden. Super Admin session or valid setup key required.'], 403);
@@ -137,13 +139,13 @@ Route::match(['get', 'post'], '/api/admin/setup-db', function (Request $request)
         'team_seeder' => $teamSeedOutput,
         'sync_seeder' => $syncSeedOutput,
     ]);
-});
+})->middleware('throttle:5,1');
 
 // Panel Authentication (Email & Password)
 Route::get('/copy-otp', function (Request $request) {
-    $otp = htmlspecialchars((string) $request->query('otp', ''));
-    $identifier = htmlspecialchars((string) $request->query('identifier', ''));
-    $targetUrl = url('/?reset_otp='.$otp.'&identifier='.urlencode($identifier));
+    $otp = preg_replace('/[^0-9]/', '', (string) $request->query('otp', ''));
+    $rawIdentifier = mb_substr(trim((string) $request->query('identifier', '')), 0, 150);
+    $targetUrl = url('/login?reset_otp='.urlencode($otp).'&identifier='.urlencode($rawIdentifier));
 
     return response('<!DOCTYPE html>
 <html lang="en">
@@ -165,13 +167,13 @@ Route::get('/copy-otp', function (Request $request) {
     <div class="card">
         <div class="icon">✅</div>
         <div class="title">OTP Copied Successfully!</div>
-        <div class="otp">'.$otp.'</div>
+        <div class="otp">'.e($otp).'</div>
         <div class="sub">Redirecting to Prince Edu Hub login portal...</div>
-        <a href="'.$targetUrl.'" class="btn">Proceed to Reset Password &rarr;</a>
+        <a href="'.e($targetUrl).'" class="btn">Proceed to Reset Password &rarr;</a>
     </div>
     <script>
-        try { navigator.clipboard.writeText("'.$otp.'"); } catch(e) {}
-        setTimeout(function() { window.location.href = "'.$targetUrl.'"; }, 1000);
+        try { navigator.clipboard.writeText('.Js::from($otp).'); } catch(e) {}
+        setTimeout(function() { window.location.href = '.Js::from($targetUrl).'; }, 1000);
     </script>
 </body>
 </html>')->header('Content-Type', 'text/html');
@@ -191,66 +193,67 @@ Route::middleware('auth')->prefix('api/team')->group(function () {
     Route::delete('/members/{id}', [TeamController::class, 'destroy']);
 });
 
-// User & Auth endpoints aliases used by React frontend (Google OAuth)
-Route::get('/api/user/status', [GoogleBusinessController::class, 'status']);
-Route::post('/api/logout', [GoogleBusinessController::class, 'logout']);
-Route::post('/api/reviews/ai-reply', [GoogleBusinessController::class, 'generateAiReply'])->middleware('throttle:30,1');
-Route::post('/api/reviews/auto-reply-new', [GoogleBusinessController::class, 'autoReplyNewReviews'])->middleware('throttle:15,1');
-Route::match(['get', 'post'], '/api/reviews/ai-sentiment', [GoogleBusinessController::class, 'getAiSentiment'])->middleware('throttle:30,1');
-Route::post('/api/sync/sheets', [GoogleBusinessController::class, 'syncSheets']);
-Route::match(['get', 'post'], '/api/sync/sheets/info', [GoogleBusinessController::class, 'getSheetInfo']);
-Route::post('/api/sync/sheets/create', [GoogleBusinessController::class, 'createOrLinkSheet']);
-Route::get('/api/settings/ai', [GoogleBusinessController::class, 'getAiSettings']);
-Route::post('/api/settings/ai', [GoogleBusinessController::class, 'updateAiSettings']);
-Route::get('/api/settings/ai-rules', [GoogleBusinessController::class, 'getAiRules']);
-Route::post('/api/settings/ai-rules', [GoogleBusinessController::class, 'updateAiRules']);
+// User, Reviews, Sync, Settings & Google Business Profile API Routes (Protected by Auth)
+Route::middleware('auth')->group(function () {
+    Route::get('/api/user/status', [GoogleBusinessController::class, 'status']);
+    Route::post('/api/logout', [GoogleBusinessController::class, 'logout']);
+    Route::post('/api/reviews/ai-reply', [GoogleBusinessController::class, 'generateAiReply'])->middleware('throttle:30,1');
+    Route::post('/api/reviews/auto-reply-new', [GoogleBusinessController::class, 'autoReplyNewReviews'])->middleware('throttle:15,1');
+    Route::match(['get', 'post'], '/api/reviews/ai-sentiment', [GoogleBusinessController::class, 'getAiSentiment'])->middleware('throttle:30,1');
+    Route::post('/api/sync/sheets', [GoogleBusinessController::class, 'syncSheets']);
+    Route::match(['get', 'post'], '/api/sync/sheets/info', [GoogleBusinessController::class, 'getSheetInfo']);
+    Route::post('/api/sync/sheets/create', [GoogleBusinessController::class, 'createOrLinkSheet']);
+    Route::get('/api/settings/ai', [GoogleBusinessController::class, 'getAiSettings']);
+    Route::post('/api/settings/ai', [GoogleBusinessController::class, 'updateAiSettings']);
+    Route::get('/api/settings/ai-rules', [GoogleBusinessController::class, 'getAiRules']);
+    Route::post('/api/settings/ai-rules', [GoogleBusinessController::class, 'updateAiRules']);
 
-// Google Business Profile API Routes
-Route::prefix('api/gbp')->group(function () {
-    Route::get('/auth-url', [GoogleBusinessController::class, 'getAuthUrl']);
-    Route::post('/exchange-code', [GoogleBusinessController::class, 'exchangeCode']);
-    Route::get('/status', [GoogleBusinessController::class, 'status']);
-    Route::post('/logout', [GoogleBusinessController::class, 'logout']);
-    Route::get('/locations', [GoogleBusinessController::class, 'getLocations']);
-    Route::get('/reviews', [GoogleBusinessController::class, 'getReviews']);
-    Route::match(['post', 'put'], '/reviews/reply', [GoogleBusinessController::class, 'replyToReview']);
-    Route::post('/reviews/auto-reply-new', [GoogleBusinessController::class, 'autoReplyNewReviews']);
-    Route::post('/reviews/ai-reply', [GoogleBusinessController::class, 'generateAiReply']);
-    Route::delete('/reviews/reply', [GoogleBusinessController::class, 'deleteReply']);
-    Route::match(['post', 'delete'], '/reviews/cached', [GoogleBusinessController::class, 'deleteCachedReview']);
-    Route::get('/posts', [GoogleBusinessController::class, 'getPosts']);
-    Route::post('/posts', [GoogleBusinessController::class, 'createPost']);
-    Route::match(['post', 'put', 'patch'], '/posts/update', [GoogleBusinessController::class, 'updatePost']);
-    Route::match(['post', 'delete'], '/posts/delete', [GoogleBusinessController::class, 'deletePost']);
-    Route::post('/posts/upload-image', [GoogleBusinessController::class, 'uploadPostImage']);
-    Route::post('/posts/extract-link', [GoogleBusinessController::class, 'extractPostFromLink']);
-    Route::post('/posts/ai-post', [GoogleBusinessController::class, 'generateAiPost']);
-    Route::get('/services', [GoogleBusinessController::class, 'getServices']);
-    Route::post('/services', [GoogleBusinessController::class, 'createService']);
-    Route::delete('/services/{id}', [GoogleBusinessController::class, 'deleteService']);
-    Route::get('/hours', [GoogleBusinessController::class, 'getHours']);
-    Route::post('/hours', [GoogleBusinessController::class, 'updateHours']);
-    Route::match(['get', 'post'], '/review-link', [GoogleBusinessController::class, 'getReviewLink']);
-    Route::post('/sync/sheets', [GoogleBusinessController::class, 'syncSheets']);
-    Route::match(['get', 'post'], '/sync/sheets/info', [GoogleBusinessController::class, 'getSheetInfo']);
-    Route::post('/sync/sheets/create', [GoogleBusinessController::class, 'createOrLinkSheet']);
-    Route::get('/multi-profile-report', [GoogleBusinessController::class, 'getMultiProfileReport']);
-    Route::post('/multi-profile-snapshot', [GoogleBusinessController::class, 'saveProfileSnapshot']);
-    Route::match(['get', 'post'], '/review-targets', [GoogleBusinessController::class, 'handleReviewTargets']);
-    Route::match(['get', 'post'], '/clear-cache', [GoogleBusinessController::class, 'clearServerCache']);
-    Route::get('/widget/reviews', [GoogleBusinessController::class, 'getWidgetReviews']);
+    Route::prefix('api/gbp')->group(function () {
+        Route::get('/auth-url', [GoogleBusinessController::class, 'getAuthUrl']);
+        Route::post('/exchange-code', [GoogleBusinessController::class, 'exchangeCode']);
+        Route::get('/status', [GoogleBusinessController::class, 'status']);
+        Route::post('/logout', [GoogleBusinessController::class, 'logout']);
+        Route::get('/locations', [GoogleBusinessController::class, 'getLocations']);
+        Route::get('/reviews', [GoogleBusinessController::class, 'getReviews']);
+        Route::match(['post', 'put'], '/reviews/reply', [GoogleBusinessController::class, 'replyToReview']);
+        Route::post('/reviews/auto-reply-new', [GoogleBusinessController::class, 'autoReplyNewReviews'])->middleware('throttle:15,1');
+        Route::post('/reviews/ai-reply', [GoogleBusinessController::class, 'generateAiReply'])->middleware('throttle:30,1');
+        Route::delete('/reviews/reply', [GoogleBusinessController::class, 'deleteReply']);
+        Route::match(['post', 'delete'], '/reviews/cached', [GoogleBusinessController::class, 'deleteCachedReview']);
+        Route::get('/posts', [GoogleBusinessController::class, 'getPosts']);
+        Route::post('/posts', [GoogleBusinessController::class, 'createPost']);
+        Route::match(['post', 'put', 'patch'], '/posts/update', [GoogleBusinessController::class, 'updatePost']);
+        Route::match(['post', 'delete'], '/posts/delete', [GoogleBusinessController::class, 'deletePost']);
+        Route::post('/posts/upload-image', [GoogleBusinessController::class, 'uploadPostImage'])->middleware('throttle:30,1');
+        Route::post('/posts/extract-link', [GoogleBusinessController::class, 'extractPostFromLink'])->middleware('throttle:30,1');
+        Route::post('/posts/ai-post', [GoogleBusinessController::class, 'generateAiPost'])->middleware('throttle:30,1');
+        Route::get('/services', [GoogleBusinessController::class, 'getServices']);
+        Route::post('/services', [GoogleBusinessController::class, 'createService']);
+        Route::delete('/services/{id}', [GoogleBusinessController::class, 'deleteService']);
+        Route::get('/hours', [GoogleBusinessController::class, 'getHours']);
+        Route::post('/hours', [GoogleBusinessController::class, 'updateHours']);
+        Route::match(['get', 'post'], '/review-link', [GoogleBusinessController::class, 'getReviewLink']);
+        Route::post('/sync/sheets', [GoogleBusinessController::class, 'syncSheets']);
+        Route::match(['get', 'post'], '/sync/sheets/info', [GoogleBusinessController::class, 'getSheetInfo']);
+        Route::post('/sync/sheets/create', [GoogleBusinessController::class, 'createOrLinkSheet']);
+        Route::get('/multi-profile-report', [GoogleBusinessController::class, 'getMultiProfileReport']);
+        Route::post('/multi-profile-snapshot', [GoogleBusinessController::class, 'saveProfileSnapshot']);
+        Route::match(['get', 'post'], '/review-targets', [GoogleBusinessController::class, 'handleReviewTargets']);
+        Route::match(['get', 'post'], '/clear-cache', [GoogleBusinessController::class, 'clearServerCache']);
+        Route::get('/widget/reviews', [GoogleBusinessController::class, 'getWidgetReviews']);
+    });
+
+    // OAuth Callback Routes (Require Authenticated Admin Session)
+    Route::match(['get', 'post'], '/auth/callback', [GoogleBusinessController::class, 'handleCallback']);
+    Route::match(['get', 'post'], '/api/auth/callback', [GoogleBusinessController::class, 'handleCallback']);
+
+    // Facebook Page OAuth Callback (Require Authenticated Admin Session)
+    Route::match(['get', 'post'], '/api/fb/callback', [FacebookPageController::class, 'handleCallback']);
 });
 
-// Public Website Widget Routes (Embeddable on any official website)
-Route::get('/widget/preview', [GoogleBusinessController::class, 'renderWidgetPreview'])->name('widget.preview');
-Route::get('/api/widget/reviews', [GoogleBusinessController::class, 'getWidgetReviews'])->name('widget.reviews');
-
-// OAuth Callback Route
-Route::match(['get', 'post'], '/auth/callback', [GoogleBusinessController::class, 'handleCallback']);
-Route::match(['get', 'post'], '/api/auth/callback', [GoogleBusinessController::class, 'handleCallback']);
-
-// Facebook Page OAuth Callback (Public - Meta Redirect Target)
-Route::match(['get', 'post'], '/api/fb/callback', [FacebookPageController::class, 'handleCallback']);
+// Public Website Widget Routes (Embeddable by exact Location ID only)
+Route::get('/widget/preview', [GoogleBusinessController::class, 'renderWidgetPreview'])->middleware('throttle:60,1')->name('widget.preview');
+Route::get('/api/widget/reviews', [GoogleBusinessController::class, 'getWidgetReviews'])->middleware('throttle:60,1')->name('widget.reviews');
 
 // Facebook Page Management Routes (Protected by Auth)
 Route::middleware('auth')->prefix('api/fb')->group(function () {
@@ -269,8 +272,8 @@ Route::middleware('auth')->prefix('api/fb')->group(function () {
     Route::post('/pages/{id}/comments/{commentId}/hide', [FacebookPageController::class, 'hideComment']);
     Route::delete('/pages/{id}/comments/{commentId}', [FacebookPageController::class, 'deleteComment']);
     Route::post('/pages/{id}/comments/{commentId}/like', [FacebookPageController::class, 'likeComment']);
-    Route::post('/comment/ai-reply', [FacebookPageController::class, 'generateAiCommentReply']);
-    Route::post('/posts/ai-post', [FacebookPageController::class, 'generateAiPost']);
+    Route::post('/comment/ai-reply', [FacebookPageController::class, 'generateAiCommentReply'])->middleware('throttle:30,1');
+    Route::post('/posts/ai-post', [FacebookPageController::class, 'generateAiPost'])->middleware('throttle:30,1');
     Route::get('/pages/{id}/conversations', [FacebookPageController::class, 'getConversations']);
     Route::get('/pages/{id}/conversations/{conversationId}/messages', [FacebookPageController::class, 'getMessages']);
     Route::post('/pages/{id}/messages', [FacebookPageController::class, 'sendMessage']);
@@ -302,7 +305,7 @@ Route::middleware('auth')->prefix('api/chat/admin')->group(function () {
     Route::post('/conversations/{uuid}/messages', [ChatAgentController::class, 'sendMessage']);
     Route::post('/conversations/{uuid}/assign', [ChatAgentController::class, 'assignAgent']);
     Route::post('/conversations/{uuid}/status', [ChatAgentController::class, 'updateStatus']);
-    Route::post('/conversations/{uuid}/ai-reply', [ChatAgentController::class, 'generateAiReply']);
+    Route::post('/conversations/{uuid}/ai-reply', [ChatAgentController::class, 'generateAiReply'])->middleware('throttle:30,1');
     Route::get('/canned-responses', [ChatAgentController::class, 'getCannedResponses']);
     Route::post('/canned-responses', [ChatAgentController::class, 'saveCannedResponse']);
     Route::delete('/canned-responses/{id}', [ChatAgentController::class, 'deleteCannedResponse']);
@@ -327,12 +330,12 @@ Route::middleware('auth')->prefix('api/map-rank')->group(function () {
     Route::get('/campaigns', [MapRankController::class, 'index']);
     Route::post('/campaigns', [MapRankController::class, 'store']);
     Route::delete('/campaigns/{uuid}', [MapRankController::class, 'destroy']);
-    Route::post('/campaigns/{uuid}/scan', [MapRankController::class, 'scan']);
+    Route::post('/campaigns/{uuid}/scan', [MapRankController::class, 'scan'])->middleware('throttle:20,1');
     Route::get('/campaigns/{uuid}/scans', [MapRankController::class, 'scans']);
     Route::get('/scans/{uuid}', [MapRankController::class, 'showScan']);
     Route::get('/profile-analysis', [MapRankController::class, 'profileAnalysis']);
-    Route::post('/profile-ai-plan', [MapRankController::class, 'aiProfileRecommendations']);
-    Route::post('/keyword-reply-drafts', [MapRankController::class, 'keywordReplyDrafts']);
+    Route::post('/profile-ai-plan', [MapRankController::class, 'aiProfileRecommendations'])->middleware('throttle:20,1');
+    Route::post('/keyword-reply-drafts', [MapRankController::class, 'keywordReplyDrafts'])->middleware('throttle:20,1');
     Route::match(['get', 'post'], '/gbp-description', [MapRankController::class, 'gbpDescription']);
     Route::get('/all-profiles-summary', [MapRankController::class, 'allProfilesSummary']);
 });

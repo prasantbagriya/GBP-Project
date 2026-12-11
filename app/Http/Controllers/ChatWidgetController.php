@@ -10,6 +10,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Js;
 use Illuminate\Support\Str;
 
 class ChatWidgetController extends Controller
@@ -160,7 +161,7 @@ class ChatWidgetController extends Controller
             'conversation_uuid' => ['required', 'string'],
             'content' => ['nullable', 'string', 'max:3000'],
             'button_payload' => ['nullable', 'string'],
-            'visitor_token' => ['nullable', 'string'],
+            'visitor_token' => ['required', 'string', 'max:128'],
         ]);
 
         $content = trim($validated['content'] ?? '');
@@ -174,6 +175,10 @@ class ChatWidgetController extends Controller
             $conversation = ChatConversation::where('uuid', $validated['conversation_uuid'])->first();
             if (! $conversation) {
                 return response()->json(['error' => 'Conversation not found.'], 404);
+            }
+
+            if (! $conversation->visitor_token || ! hash_equals((string) $conversation->visitor_token, (string) $validated['visitor_token'])) {
+                return response()->json(['error' => 'Unauthorized: Invalid visitor token.'], 403);
             }
 
             // If conversation was resolved, reopen it
@@ -260,16 +265,25 @@ class ChatWidgetController extends Controller
     public function sync(Request $request): JsonResponse
     {
         $conversationUuid = $request->query('conversation_uuid');
+        $visitorToken = (string) ($request->query('visitor_token') ?: $request->header('X-Visitor-Token', ''));
         $afterId = (int) $request->query('after_id', 0);
 
         if (! $conversationUuid) {
             return response()->json(['error' => 'conversation_uuid required'], 400);
         }
 
+        if ($visitorToken === '') {
+            return response()->json(['error' => 'visitor_token required'], 403);
+        }
+
         try {
             $conversation = ChatConversation::where('uuid', $conversationUuid)->first();
             if (! $conversation) {
                 return response()->json(['error' => 'Conversation not found'], 404);
+            }
+
+            if (! $conversation->visitor_token || ! hash_equals((string) $conversation->visitor_token, $visitorToken)) {
+                return response()->json(['error' => 'Unauthorized: Invalid visitor token.'], 403);
             }
 
             $query = $conversation->messages()->visitorFacing();
@@ -314,6 +328,7 @@ class ChatWidgetController extends Controller
     {
         $validated = $request->validate([
             'conversation_uuid' => ['required', 'string'],
+            'visitor_token' => ['required', 'string', 'max:128'],
             'rating' => ['required', 'integer', 'between:1,5'],
             'feedback' => ['nullable', 'string', 'max:1000'],
         ]);
@@ -321,6 +336,10 @@ class ChatWidgetController extends Controller
         $conversation = ChatConversation::where('uuid', $validated['conversation_uuid'])->first();
         if (! $conversation) {
             return response()->json(['error' => 'Conversation not found.'], 404);
+        }
+
+        if (! $conversation->visitor_token || ! hash_equals((string) $conversation->visitor_token, (string) $validated['visitor_token'])) {
+            return response()->json(['error' => 'Unauthorized: Invalid visitor token.'], 403);
         }
 
         $conversation->update([
@@ -361,7 +380,12 @@ class ChatWidgetController extends Controller
             $brandColor = '#4f46e5';
             $widgetUuid = 'default-widget';
         }
+        if (! preg_match('/^#[0-9a-fA-F]{3,8}$/', (string) $brandColor)) {
+            $brandColor = '#4f46e5';
+        }
+        $safeWidgetUuidJs = Js::from((string) $widgetUuid);
         $origin = request()->getSchemeAndHttpHost();
+        $safeOriginJs = Js::from((string) $origin);
 
         $jsContent = <<<JS
 (function() {
@@ -373,8 +397,8 @@ class ChatWidgetController extends Controller
         return scripts[scripts.length - 1];
     })();
 
-    var widgetId = (scriptTag && scriptTag.getAttribute('data-widget-id')) || '{$widgetUuid}';
-    var host = '{$origin}';
+    var widgetId = (scriptTag && scriptTag.getAttribute('data-widget-id')) || {$safeWidgetUuidJs};
+    var host = {$safeOriginJs};
 
     // Create container
     var container = document.createElement('div');

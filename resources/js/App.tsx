@@ -95,7 +95,7 @@ export default function App() {
   }, [activeTab]);
   const [authStatus, setAuthStatus] = useState<boolean | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [clientId, setClientId] = useState<string>('54275296663-9dfpe3tv04orefj3dugoa75lm8g9t732.apps.googleusercontent.com');
+  const [clientId, setClientId] = useState<string>('');
   const [loading, setLoading] = useState(true);
 
   // PWA Install Prompt State
@@ -229,10 +229,7 @@ export default function App() {
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {}
-    return [
-      { name: 'PCP Sikar', url: 'https://www.facebook.com/pcpsikar' },
-      { name: 'Prince NDA Academy', url: 'https://www.facebook.com/princendaacademy' }
-    ];
+    return [];
   });
   const [fbPageUrl, setFbPageUrl] = useState(() => {
     try {
@@ -352,19 +349,9 @@ export default function App() {
   };
 
   useEffect(() => {
-    checkPanelAuth();
-
-    // Safety timer: Never allow loading screen to stay beyond 600ms
-    const safetyTimer = setTimeout(() => {
-      setLoading(false);
-    }, 600);
-
-    checkAuth().finally(() => {
-      clearTimeout(safetyTimer);
+    checkPanelAuth().finally(() => {
       setLoading(false);
     });
-
-    fetchAiSettings();
 
     const handleMessage = (event: MessageEvent) => {
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
@@ -396,7 +383,6 @@ export default function App() {
     window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
-      clearTimeout(safetyTimer);
       window.removeEventListener('message', handleMessage);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
@@ -406,7 +392,9 @@ export default function App() {
   // Strict Profile Sync: When panelUser changes or logs in, immediately refresh Google auth status and authorized locations
   useEffect(() => {
     if (panelUser) {
+      setLoading(true);
       clearGbpAccountState();
+      fetchAiSettings();
       checkAuth();
     }
   }, [panelUser?.id, panelUser?.role, panelUser?.assigned_wing]);
@@ -825,7 +813,7 @@ export default function App() {
   const handleConnect = async () => {
     // 1. Google Identity Services (GIS) initCodeClient with postmessage
     // Completely bypasses ModSecurity 406 error because authentication happens via GIS popup, avoiding URL queries!
-    const effectiveClientId = clientId || '54275296663-9dfpe3tv04orefj3dugoa75lm8g9t732.apps.googleusercontent.com';
+    const effectiveClientId = clientId;
     const gis = (window as any).google?.accounts?.oauth2;
 
     if (gis && effectiveClientId) {

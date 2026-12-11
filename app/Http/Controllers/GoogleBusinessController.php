@@ -12,6 +12,7 @@ use Google\Client;
 use Google\Service\Oauth2;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -19,6 +20,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Str;
 
 class GoogleBusinessController extends Controller
 {
@@ -28,7 +30,9 @@ class GoogleBusinessController extends Controller
     {
         $this->client = new Client;
         try {
-            $guzzle = new \GuzzleHttp\Client(['verify' => false]);
+            $guzzle = new \GuzzleHttp\Client([
+                'verify' => app()->environment('production') && PHP_OS_FAMILY !== 'Windows',
+            ]);
             $this->client->setHttpClient($guzzle);
         } catch (\Throwable $e) {
         }
@@ -90,8 +94,8 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        // 3. Persist system-wide token only for admin/legacy flows so team members can access synced GBP data
-        if (! Auth::check() || Auth::user()->isAdmin()) {
+        // 3. Persist system-wide token only for authenticated admins so team members can access synced GBP data
+        if (Auth::check() && Auth::user()->isAdmin()) {
             try {
                 Cache::forever('gbp_system_google_token', $token);
                 Cache::forever('gbp_persistent_google_token', $token);
@@ -100,6 +104,101 @@ class GoogleBusinessController extends Controller
             } catch (\Throwable $e) {
             }
         }
+    }
+
+    /**
+     * Require an authenticated admin panel user.
+     */
+    protected function authorizeAdminOnly(string $message = 'Unauthorized: Admin privileges required.'): ?JsonResponse
+    {
+        if (! Auth::check()) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        if (! Auth::user()->isAdmin()) {
+            return response()->json(['error' => $message], 403);
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolve location title from cached location lists without exposing protected data to non-owners.
+     */
+    protected function resolveLocationTitleForAuth(?string $locationParam): string
+    {
+        $locationParam = trim((string) $locationParam);
+        if ($locationParam === '') {
+            return '';
+        }
+
+        $token = $this->getPersistentToken() ?? [];
+        $accountKey = 'gbp_locations_'.md5($token['user_email'] ?? 'default');
+        $cachedList = $this->getServerData($accountKey) ?? $this->getServerData('gbp_locations_default') ?? [];
+        $knownList = $this->getKnownBusinessProfiles();
+        $candidates = array_merge(is_array($cachedList) ? $cachedList : [], is_array($knownList) ? $knownList : []);
+
+        $cleanParam = preg_replace('#^(accounts/[^/]+/locations/|locations/)#', '', $locationParam);
+        foreach ($candidates as $loc) {
+            $lName = (string) ($loc['name'] ?? '');
+            $lV4 = (string) ($loc['v4Name'] ?? '');
+            $lId = (string) ($loc['id'] ?? '');
+            $lStore = (string) ($loc['storeCode'] ?? '');
+            $lTitle = (string) ($loc['title'] ?? '');
+            if (
+                $lName === $locationParam ||
+                $lV4 === $locationParam ||
+                $lId === $locationParam ||
+                ($lStore !== '' && $lStore === $locationParam) ||
+                ($cleanParam !== '' && (
+                    preg_replace('#^(accounts/[^/]+/locations/|locations/)#', '', $lName) === $cleanParam ||
+                    preg_replace('#^(accounts/[^/]+/locations/|locations/)#', '', $lV4) === $cleanParam
+                ))
+            ) {
+                return $lTitle;
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Authorize access for an admin or a member assigned to the specified GBP location.
+     */
+    protected function authorizeLocationAccess(?string $locationParam = null, bool $requireAdminIfBlank = false): ?JsonResponse
+    {
+        if (! Auth::check()) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        /** @var User $user */
+        $user = Auth::user();
+        if ($user->isAdmin()) {
+            return null;
+        }
+
+        $location = trim((string) $locationParam);
+        if ($location === '') {
+            if ($requireAdminIfBlank) {
+                return response()->json(['error' => 'Unauthorized: Profile location or admin access required.'], 403);
+            }
+
+            return ! empty($user->getAssignedWings())
+                ? null
+                : response()->json(['error' => 'Unauthorized: No profile assigned.'], 403);
+        }
+
+        $resolvedV4 = $this->resolveLocationV4Name($location);
+        $title = $this->resolveLocationTitleForAuth($location);
+        if ($title === '' && $resolvedV4) {
+            $title = $this->resolveLocationTitleForAuth($resolvedV4);
+        }
+
+        if ($user->canAccessLocation($title, $location) || ($resolvedV4 && $user->canAccessLocation($title, $resolvedV4))) {
+            return null;
+        }
+
+        return response()->json(['error' => 'Unauthorized: You do not have access to this Google Business Profile.'], 403);
     }
 
     /**
@@ -163,21 +262,17 @@ class GoogleBusinessController extends Controller
         }
 
         // 4. Authenticated team members & co-admins inherit the active connected GBP system token (cleared on Disconnect)
-        if (Auth::check() && ! app()->environment('testing')) {
+        if (Auth::check()) {
             $systemToken = Cache::get('gbp_system_google_token')
-                ?? Cache::get('gbp_persistent_google_token')
-                ?? $this->getServerData('gbp_system_google_token')
-                ?? $this->getServerData('gbp_persistent_google_token');
+                ?? $this->getServerData('gbp_system_google_token');
+
+            if (! $systemToken && Auth::user()->isAdmin()) {
+                $systemToken = Cache::get('gbp_persistent_google_token')
+                    ?? $this->getServerData('gbp_persistent_google_token');
+            }
 
             if (is_array($systemToken) && ! empty($systemToken['access_token'])) {
                 return $systemToken;
-            }
-        }
-
-        if (app()->environment('testing') && ! Auth::check()) {
-            $testToken = Cache::get('gbp_persistent_google_token') ?? Cache::get('gbp_system_google_token');
-            if (is_array($testToken) && ! empty($testToken['access_token'])) {
-                return $testToken;
             }
         }
 
@@ -358,6 +453,58 @@ class GoogleBusinessController extends Controller
     }
 
     /**
+     * Validate canonical GBP v4 location resource name: accounts/{accountId}/locations/{locationId}.
+     */
+    protected function isValidV4LocationName(?string $name): bool
+    {
+        return is_string($name)
+            && ! str_contains($name, '..')
+            && preg_match('#^accounts/[A-Za-z0-9_-]+/locations/[A-Za-z0-9_-]+$#', $name) === 1;
+    }
+
+    /**
+     * Validate canonical GBP v1 location resource name: locations/{locationId} or accounts/{accountId}/locations/{locationId}.
+     */
+    protected function isValidV1LocationName(?string $name): bool
+    {
+        return is_string($name)
+            && ! str_contains($name, '..')
+            && preg_match('#^(?:accounts/[A-Za-z0-9_-]+/)?locations/[A-Za-z0-9_-]+$#', $name) === 1;
+    }
+
+    /**
+     * Validate a Google Spreadsheet ID to prevent API path traversal or query injection.
+     */
+    protected function isValidSpreadsheetId(?string $id): bool
+    {
+        return is_string($id) && preg_match('/^[A-Za-z0-9_-]{10,128}$/', $id) === 1;
+    }
+
+    /**
+     * Validate a Google review resource name or review ID before interpolating into Google API URLs.
+     */
+    protected function isValidGoogleReviewName(?string $name): bool
+    {
+        return is_string($name)
+            && ! str_contains($name, '..')
+            && ! str_contains($name, '?')
+            && ! str_contains($name, '#')
+            && preg_match('#^(?:accounts/[A-Za-z0-9_-]+/locations/[A-Za-z0-9_-]+/reviews/|locations/[A-Za-z0-9_-]+/reviews/)?[A-Za-z0-9_.-]+$#', $name) === 1;
+    }
+
+    /**
+     * Validate a full Google localPost resource name before interpolating into Google API URLs.
+     */
+    protected function isValidGooglePostName(?string $name): bool
+    {
+        return is_string($name)
+            && ! str_contains($name, '..')
+            && ! str_contains($name, '?')
+            && ! str_contains($name, '#')
+            && preg_match('#^accounts/[A-Za-z0-9_-]+/locations/[A-Za-z0-9_-]+/localPosts/[A-Za-z0-9_.-]+$#', $name) === 1;
+    }
+
+    /**
      * Resolve v4 resource name: accounts/{accountId}/locations/{locationId}
      */
     protected function resolveLocationV4Name(?string $locationName): ?string
@@ -368,7 +515,7 @@ class GoogleBusinessController extends Controller
 
         // 1. If already a full v4 resource name: accounts/{accountId}/locations/{locationId}
         if (str_starts_with($locationName, 'accounts/') && str_contains($locationName, '/locations/')) {
-            return $locationName;
+            return $this->isValidV4LocationName($locationName) ? $locationName : null;
         }
 
         $cleanId = preg_replace('#^accounts/[^/]+/locations/#', '', $locationName);
@@ -477,12 +624,12 @@ class GoogleBusinessController extends Controller
         $accessToken = $this->getValidAccessToken();
         if ($accessToken) {
             try {
-                $res = Http::withoutVerifying()->withToken($accessToken)
+                $res = Http::withToken($accessToken)
                     ->get('https://mybusinessaccountmanagement.googleapis.com/v1/accounts');
                 $accounts = $res->json('accounts', []);
                 foreach ($accounts as $account) {
                     $accName = $account['name'];
-                    $locRes = Http::withoutVerifying()->withToken($accessToken)
+                    $locRes = Http::withToken($accessToken)
                         ->get("https://mybusinessbusinessinformation.googleapis.com/v1/{$accName}/locations", [
                             'readMask' => 'name,title,storeCode',
                             'pageSize' => 100,
@@ -504,7 +651,7 @@ class GoogleBusinessController extends Controller
                     }
                 }
 
-                if (! empty($accounts)) {
+                if (preg_match('/^[A-Za-z0-9_-]+$/', (string) $cleanId) === 1 && ! empty($accounts)) {
                     $firstAccount = $accounts[0]['name'];
                     $v4Name = "{$firstAccount}/locations/{$cleanId}";
                     $map[$locationName] = $v4Name;
@@ -517,6 +664,10 @@ class GoogleBusinessController extends Controller
             } catch (\Throwable $e) {
                 Log::warning('resolveLocationV4Name failed to query Google: '.$e->getMessage());
             }
+        }
+
+        if (preg_match('/^[A-Za-z0-9_-]+$/', (string) $cleanId) !== 1) {
+            return null;
         }
 
         return "accounts/112012291859037839600/locations/{$cleanId}";
@@ -934,21 +1085,35 @@ class GoogleBusinessController extends Controller
             return null;
         }
 
+        $locationName = trim($locationName);
+
         if (str_starts_with($locationName, 'accounts/') && str_contains($locationName, '/locations/')) {
+            if (! $this->isValidV4LocationName($locationName)) {
+                return null;
+            }
             $parts = explode('/locations/', $locationName);
 
             return 'locations/'.($parts[1] ?? '');
         }
 
-        return $locationName;
+        return $this->isValidV1LocationName($locationName) ? $locationName : null;
     }
 
     public function getAuthUrl()
     {
+        if ($denied = $this->authorizeAdminOnly('Unauthorized: Only Admins can connect a Google account.')) {
+            return $denied;
+        }
+
         try {
             if (! $this->client->getClientId()) {
                 return response()->json(['error' => 'Google Client ID is not configured in .env'], 500);
             }
+
+            $state = Str::random(40);
+            Session::put('google_oauth_state', $state);
+            Session::save();
+            $this->client->setState($state);
 
             return response()->json(['url' => $this->client->createAuthUrl()]);
         } catch (\Exception $e) {
@@ -958,17 +1123,33 @@ class GoogleBusinessController extends Controller
 
     public function handleCallback(Request $request)
     {
+        if (! Auth::check() || ! Auth::user()->isAdmin()) {
+            return response('Unauthorized: Admin session required to link Google account.', 403);
+        }
+
+        $expectedState = (string) Session::pull('google_oauth_state', '');
+        $providedState = (string) $request->query('state', '');
+        if ($expectedState === '' || $providedState === '' || ! hash_equals($expectedState, $providedState)) {
+            return response('Invalid OAuth state parameter.', 403);
+        }
+
         if ($request->has('code')) {
             $token = $this->client->fetchAccessTokenWithAuthCode($request->code);
-            if (isset($token['access_token'])) {
-                try {
-                    $oauth2 = new Oauth2($this->client);
-                    $userInfo = $oauth2->userinfo->get();
-                    if ($userInfo && $userInfo->email) {
-                        $token['user_email'] = $userInfo->email;
-                    }
-                } catch (\Throwable $ex) {
+            if (! is_array($token) || isset($token['error']) || empty($token['access_token'])) {
+                $errorMsg = is_array($token)
+                    ? ($token['error_description'] ?? $token['error'] ?? 'Invalid Google OAuth response.')
+                    : 'Invalid Google OAuth response.';
+
+                return response('Google authentication failed: '.e((string) $errorMsg), 400);
+            }
+
+            try {
+                $oauth2 = new Oauth2($this->client);
+                $userInfo = $oauth2->userinfo->get();
+                if ($userInfo && $userInfo->email) {
+                    $token['user_email'] = $userInfo->email;
                 }
+            } catch (\Throwable $ex) {
             }
 
             $this->storePersistentToken($token);
@@ -990,6 +1171,10 @@ class GoogleBusinessController extends Controller
 
     public function exchangeCode(Request $request)
     {
+        if ($denied = $this->authorizeAdminOnly('Unauthorized: Only Admins can connect a Google account.')) {
+            return $denied;
+        }
+
         $request->validate([
             'code' => 'required|string',
         ]);
@@ -998,21 +1183,21 @@ class GoogleBusinessController extends Controller
             $this->client->setRedirectUri('postmessage');
             $token = $this->client->fetchAccessTokenWithAuthCode($request->code);
 
-            if (isset($token['error'])) {
+            if (! is_array($token) || isset($token['error']) || empty($token['access_token'])) {
                 return response()->json([
-                    'error' => $token['error_description'] ?? $token['error'],
+                    'error' => is_array($token)
+                        ? ($token['error_description'] ?? $token['error'] ?? 'Failed to retrieve Google access token.')
+                        : 'Failed to retrieve Google access token.',
                 ], 400);
             }
 
-            if (isset($token['access_token'])) {
-                try {
-                    $oauth2 = new Oauth2($this->client);
-                    $userInfo = $oauth2->userinfo->get();
-                    if ($userInfo && $userInfo->email) {
-                        $token['user_email'] = $userInfo->email;
-                    }
-                } catch (\Throwable $ex) {
+            try {
+                $oauth2 = new Oauth2($this->client);
+                $userInfo = $oauth2->userinfo->get();
+                if ($userInfo && $userInfo->email) {
+                    $token['user_email'] = $userInfo->email;
                 }
+            } catch (\Throwable $ex) {
             }
 
             $this->storePersistentToken($token);
@@ -1028,6 +1213,10 @@ class GoogleBusinessController extends Controller
 
     public function status()
     {
+        if (! Auth::check()) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
         $accessToken = $this->getValidAccessToken();
         $isAuthenticated = ! empty($accessToken);
         $userEmail = null;
@@ -1038,7 +1227,7 @@ class GoogleBusinessController extends Controller
         }
 
         // If member user, report connected if system token or persistent token exists
-        if (! $isAuthenticated && Auth::check() && ! Auth::user()->isAdmin()) {
+        if (! $isAuthenticated && ! Auth::user()->isAdmin()) {
             $systemToken = $this->getPersistentToken();
             if ($systemToken && ! empty($systemToken['access_token'])) {
                 $isAuthenticated = true;
@@ -1052,14 +1241,14 @@ class GoogleBusinessController extends Controller
             'isAuthenticated' => $isAuthenticated,
             'userEmail' => $userEmail,
             'hasGoogleCredentials' => ! empty($googleClientId),
-            'clientId' => $googleClientId,
+            'clientId' => Auth::user()->isAdmin() ? $googleClientId : null,
         ]);
     }
 
     public function logout()
     {
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
-            return response()->json(['error' => 'Unauthorized: Members cannot disconnect Google account.'], 403);
+        if ($denied = $this->authorizeAdminOnly('Unauthorized: Members cannot disconnect Google account.')) {
+            return $denied;
         }
 
         Session::forget('google_token');
@@ -1102,10 +1291,6 @@ class GoogleBusinessController extends Controller
     public function filterLocationsForUser(array $locations): array
     {
         if (! Auth::check()) {
-            if (app()->environment('testing')) {
-                return $locations;
-            }
-
             return [];
         }
 
@@ -1130,10 +1315,6 @@ class GoogleBusinessController extends Controller
     public function filterReportForUser(array $report): array
     {
         if (! Auth::check()) {
-            if (app()->environment('testing')) {
-                return $report;
-            }
-
             $report['locations'] = [];
             $report['overall'] = [
                 'totalProfiles' => 0,
@@ -1185,6 +1366,10 @@ class GoogleBusinessController extends Controller
      */
     public function getLocations(?Request $request = null)
     {
+        if (! Auth::check()) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
             return response()->json([
@@ -1198,7 +1383,7 @@ class GoogleBusinessController extends Controller
         $accountKey = 'gbp_locations_'.md5($token['user_email'] ?? 'default');
 
         try {
-            $accountsRes = Http::withoutVerifying()->timeout(15)->connectTimeout(5)->withToken($accessToken)
+            $accountsRes = Http::timeout(15)->connectTimeout(5)->withToken($accessToken)
                 ->get('https://mybusinessaccountmanagement.googleapis.com/v1/accounts');
 
             if ($accountsRes->failed()) {
@@ -1227,7 +1412,7 @@ class GoogleBusinessController extends Controller
                         $locParams['pageToken'] = $locPageToken;
                     }
 
-                    $locRes = Http::withoutVerifying()->timeout(15)->connectTimeout(5)->withToken($accessToken)
+                    $locRes = Http::timeout(15)->connectTimeout(5)->withToken($accessToken)
                         ->get("https://mybusinessbusinessinformation.googleapis.com/v1/{$accountName}/locations", $locParams);
 
                     if ($locRes->successful()) {
@@ -1336,6 +1521,11 @@ class GoogleBusinessController extends Controller
      */
     public function getReviews(Request $request)
     {
+        $locationParam = $request->query('locationName');
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
             return response()->json([
@@ -1345,43 +1535,10 @@ class GoogleBusinessController extends Controller
             ]);
         }
 
-        $locationParam = $request->query('locationName');
         $v4Name = $this->resolveLocationV4Name($locationParam);
 
         if (! $v4Name) {
             return response()->json(['reviews' => []]);
-        }
-
-        // Strict Profile Isolation: non-admin members can ONLY see their assigned profile
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
-            /** @var User $user */
-            $user = Auth::user();
-            $permitted = $user->canAccessLocation('', $locationParam);
-            if (! $permitted && ! empty($v4Name)) {
-                $permitted = $user->canAccessLocation('', $v4Name);
-            }
-            if (! $permitted) {
-                $token = $this->getPersistentToken() ?? [];
-                $accountKey = 'gbp_locations_'.md5($token['user_email'] ?? 'default');
-                $allLocs = $this->getServerData($accountKey) ?? $this->getServerData('gbp_locations_default') ?? $this->getKnownBusinessProfiles();
-                foreach ($allLocs as $al) {
-                    $alName = $al['name'] ?? '';
-                    $alV4 = $al['v4Name'] ?? '';
-                    $alTitle = $al['title'] ?? '';
-                    if ($alName === $locationParam || $alV4 === $locationParam || $alName === $v4Name || $alV4 === $v4Name || (isset($al['id']) && $al['id'] === $locationParam)) {
-                        if ($user->canAccessLocation($alTitle, $alName) || ($alV4 && $user->canAccessLocation($alTitle, $alV4))) {
-                            $permitted = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (! $permitted) {
-                return response()->json([
-                    'reviews' => [],
-                    'error' => 'Access Denied: You are not authorized to view reviews for this profile.',
-                ], 403);
-            }
         }
 
         $forceRefresh = $request->boolean('refresh', false);
@@ -1442,7 +1599,7 @@ class GoogleBusinessController extends Controller
             $isFresh = false;
             if ($savedAt) {
                 try {
-                    $isFresh = \Carbon\Carbon::parse($savedAt)->gt(now()->subMinutes(5));
+                    $isFresh = Carbon::parse($savedAt)->gt(now()->subMinutes(5));
                 } catch (\Throwable) {
                     $isFresh = false;
                 }
@@ -1510,7 +1667,7 @@ class GoogleBusinessController extends Controller
                     $params['pageToken'] = $pageToken;
                 }
 
-                $response = Http::withoutVerifying()->timeout(12)->connectTimeout(5)->withToken($accessToken)
+                $response = Http::timeout(12)->connectTimeout(5)->withToken($accessToken)
                     ->get("https://mybusiness.googleapis.com/v4/{$v4Name}/reviews", $params);
 
                 if (! $response->successful()) {
@@ -1647,6 +1804,10 @@ class GoogleBusinessController extends Controller
         }
 
         $cleanReviewName = ltrim($reviewName, '/');
+        if (! $this->isValidGoogleReviewName($cleanReviewName)) {
+            return ['success' => false, 'status' => 422, 'error' => 'Invalid review identifier.'];
+        }
+
         if (! str_starts_with($cleanReviewName, 'accounts/')) {
             if ($locationParam) {
                 $v4Location = $this->resolveLocationV4Name($locationParam);
@@ -1663,10 +1824,14 @@ class GoogleBusinessController extends Controller
             }
         }
 
+        if (! $this->isValidGoogleReviewName($cleanReviewName)) {
+            return ['success' => false, 'status' => 422, 'error' => 'Invalid resolved review identifier.'];
+        }
+
         Log::info('Attempting to reply to review', ['reviewName' => $cleanReviewName]);
 
         try {
-            $response = Http::withoutVerifying()->timeout(15)->connectTimeout(5)->withToken($token)
+            $response = Http::timeout(15)->connectTimeout(5)->withToken($token)
                 ->put("https://mybusiness.googleapis.com/v4/{$cleanReviewName}/reply", [
                     'comment' => $comment,
                 ]);
@@ -1690,7 +1855,7 @@ class GoogleBusinessController extends Controller
                     $altReviewName = "{$v4Location}/reviews/{$actualReviewId}";
                     if ($altReviewName !== $cleanReviewName) {
                         Log::info('Retrying reply with resolved alternate v4Location', ['altReviewName' => $altReviewName]);
-                        $altResponse = Http::withoutVerifying()->timeout(15)->connectTimeout(5)->withToken($token)
+                        $altResponse = Http::timeout(15)->connectTimeout(5)->withToken($token)
                             ->put("https://mybusiness.googleapis.com/v4/{$altReviewName}/reply", [
                                 'comment' => $comment,
                             ]);
@@ -1734,24 +1899,31 @@ class GoogleBusinessController extends Controller
      */
     public function replyToReview(Request $request)
     {
-        $accessToken = $this->getValidAccessToken();
-        if (! $accessToken) {
-            return response()->json(['error' => 'Not authenticated with Google'], 401);
-        }
-
         $reviewName = ltrim((string) ($request->input('reviewName') ?: $request->input('name') ?: $request->input('reviewId') ?: ''), '/');
         $comment = trim((string) $request->input('comment', ''));
         $reviewId = (string) ($request->input('reviewId') ?: '');
         $locationParam = $request->input('locationName');
 
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
-            if (empty($locationParam) || ! Auth::user()->canAccessLocation('', $locationParam)) {
-                return response()->json(['error' => 'Unauthorized: You can only reply to reviews for your assigned profile.'], 403);
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+        if ($reviewName !== '' && str_contains($reviewName, 'locations/')) {
+            if ($denied = $this->authorizeLocationAccess(preg_replace('#/reviews/.*$#', '', $reviewName), true)) {
+                return $denied;
             }
+        }
+
+        $accessToken = $this->getValidAccessToken();
+        if (! $accessToken) {
+            return response()->json(['error' => 'Not authenticated with Google'], 401);
         }
 
         if (! $reviewName || ! $comment) {
             return response()->json(['error' => 'Review name and comment are required'], 422);
+        }
+
+        if (! $this->isValidGoogleReviewName($reviewName)) {
+            return response()->json(['error' => 'Invalid review identifier.'], 422);
         }
 
         $result = $this->publishReviewReplyDirect($reviewName, $comment, $locationParam, $reviewId, $accessToken);
@@ -1985,10 +2157,8 @@ class GoogleBusinessController extends Controller
             return response()->json(['error' => 'reviewId is required'], 422);
         }
 
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
-            if (! empty($locationParam) && ! Auth::user()->canAccessLocation('', $locationParam)) {
-                return response()->json(['error' => 'Unauthorized: You can only remove reviews for your assigned profile.'], 403);
-            }
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
         }
 
         $this->removeDeletedReviewFromCache($locationParam, $reviewId);
@@ -2005,21 +2175,27 @@ class GoogleBusinessController extends Controller
      */
     public function deleteReply(Request $request)
     {
-        $accessToken = $this->getValidAccessToken();
-        if (! $accessToken) {
-            return response()->json(['error' => 'Not authenticated'], 401);
-        }
-
         $reviewName = ltrim((string) ($request->input('reviewName') ?: ''), '/');
         if (! $reviewName) {
             return response()->json(['error' => 'Review name is required'], 422);
         }
+        if (! $this->isValidGoogleReviewName($reviewName)) {
+            return response()->json(['error' => 'Invalid review identifier.'], 422);
+        }
 
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
-            $locationParam = $request->input('locationName');
-            if (empty($locationParam) || ! Auth::user()->canAccessLocation('', $locationParam)) {
-                return response()->json(['error' => 'Unauthorized: You can only delete replies for your assigned profile.'], 403);
+        $locationParam = $request->input('locationName');
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+        if (str_contains($reviewName, 'locations/')) {
+            if ($denied = $this->authorizeLocationAccess(preg_replace('#/reviews/.*$#', '', $reviewName), true)) {
+                return $denied;
             }
+        }
+
+        $accessToken = $this->getValidAccessToken();
+        if (! $accessToken) {
+            return response()->json(['error' => 'Not authenticated'], 401);
         }
 
         // Reconstruct full v4 path if needed
@@ -2041,7 +2217,7 @@ class GoogleBusinessController extends Controller
         }
 
         try {
-            $response = Http::withoutVerifying()->timeout(15)->connectTimeout(5)->withToken($accessToken)
+            $response = Http::timeout(15)->connectTimeout(5)->withToken($accessToken)
                 ->delete("https://mybusiness.googleapis.com/v4/{$reviewName}/reply");
 
             if ($response->successful()) {
@@ -2338,6 +2514,9 @@ class GoogleBusinessController extends Controller
     public function generateAiReply(Request $request)
     {
         $locationParam = $request->input('locationName') ?: $request->input('locationKey');
+        if ($denied = $this->authorizeLocationAccess($locationParam, false)) {
+            return $denied;
+        }
         $rules = $this->getAiRulesArray($locationParam ?: null);
 
         $comment = trim((string) $request->input('comment', ''));
@@ -2714,18 +2893,22 @@ class GoogleBusinessController extends Controller
             ], 422);
         }
 
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
+        if (! Auth::check()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+            ], 401);
+        }
+
+        if (! Auth::user()->isAdmin()) {
             if ($locationName === 'all') {
                 return response()->json([
                     'success' => false,
                     'message' => 'Unauthorized: Only admins can trigger auto-reply across all profiles.',
                 ], 403);
             }
-            if (! Auth::user()->canAccessLocation('', $locationName)) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Unauthorized: You can only trigger auto-reply for your assigned profile.',
-                ], 403);
+            if ($denied = $this->authorizeLocationAccess($locationName, true)) {
+                return $denied;
             }
         }
 
@@ -2749,6 +2932,10 @@ class GoogleBusinessController extends Controller
         $locationParam = $request->query('locationName');
         if (! $locationParam) {
             return response()->json(['posts' => []]);
+        }
+
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
         }
 
         $v1Name = $this->resolveLocationV1Name($locationParam);
@@ -2877,10 +3064,8 @@ class GoogleBusinessController extends Controller
             return response()->json(['error' => 'Invalid location specified'], 400);
         }
 
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
-            if (! Auth::user()->canAccessLocation('', $locationParam) && ! Auth::user()->canAccessLocation('', $v4Name)) {
-                return response()->json(['error' => 'Unauthorized: You can only create posts for your assigned profile.'], 403);
-            }
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
         }
 
         $summary = mb_substr(trim((string) $request->input('summary', '')), 0, 1500);
@@ -3035,13 +3220,32 @@ class GoogleBusinessController extends Controller
      */
     public function updatePost(Request $request, $id = null)
     {
+        $postId = $id ?: ($request->input('postId') ?: $request->input('id'));
+        $locationParam = $request->input('locationName');
+
+        if (! $postId) {
+            return response()->json(['error' => 'Post ID is required'], 400);
+        }
+
+        $postIdStr = (string) $postId;
+        if (preg_match('/(\.\.|[?#\\\\\s])/', $postIdStr) === 1 || (str_contains($postIdStr, '/') && ! $this->isValidGooglePostName($postIdStr))) {
+            return response()->json(['error' => 'Invalid post identifier.'], 422);
+        }
+
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+        if ($postId && str_contains((string) $postId, 'locations/')) {
+            if ($denied = $this->authorizeLocationAccess(preg_replace('#/localPosts/.*$#', '', (string) $postId), true)) {
+                return $denied;
+            }
+        }
+
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
             return response()->json(['error' => 'Not authenticated with Google'], 401);
         }
 
-        $postId = $id ?: ($request->input('postId') ?: $request->input('id'));
-        $locationParam = $request->input('locationName');
         $summary = $request->input('summary');
         $topicType = $request->input('topicType', 'STANDARD');
         $callToAction = $request->input('callToAction');
@@ -3220,14 +3424,22 @@ class GoogleBusinessController extends Controller
         $postId = $id ?: ($request->input('postId') ?: $request->input('id'));
         $locationParam = $request->input('locationName') ?: $request->query('locationName');
 
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
-            if (empty($locationParam) || ! Auth::user()->canAccessLocation('', $locationParam)) {
-                return response()->json(['error' => 'Unauthorized: You can only delete posts for your assigned profile.'], 403);
-            }
-        }
-
         if (! $postId) {
             return response()->json(['error' => 'Post ID is required'], 400);
+        }
+
+        $postIdStr = (string) $postId;
+        if (preg_match('/(\.\.|[?#\\\\\s])/', $postIdStr) === 1 || (str_contains($postIdStr, '/') && ! $this->isValidGooglePostName($postIdStr))) {
+            return response()->json(['error' => 'Invalid post identifier.'], 422);
+        }
+
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+        if ($postId && str_contains((string) $postId, 'locations/')) {
+            if ($denied = $this->authorizeLocationAccess(preg_replace('#/localPosts/.*$#', '', (string) $postId), true)) {
+                return $denied;
+            }
         }
 
         try {
@@ -3504,6 +3716,11 @@ class GoogleBusinessController extends Controller
      */
     public function uploadPostImage(Request $request)
     {
+        $locationParam = $request->input('locationName');
+        if ($denied = $this->authorizeLocationAccess($locationParam, false)) {
+            return $denied;
+        }
+
         $tempFile = null;
 
         try {
@@ -3522,6 +3739,11 @@ class GoogleBusinessController extends Controller
             $allowedVideoMimes = ['video/mp4', 'video/quicktime', 'video/webm', 'video/x-m4v'];
             $allowedImageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'];
             $allowedImageMimes = ['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/x-png', 'image/webp', 'image/gif', 'image/bmp', 'image/x-ms-bmp', 'image/x-windows-bmp', 'image/avif'];
+            $allowedImageTypes = [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_GIF, IMAGETYPE_WEBP, IMAGETYPE_BMP];
+            if (defined('IMAGETYPE_AVIF')) {
+                $allowedImageTypes[] = IMAGETYPE_AVIF;
+            }
+            $detectedImageType = null;
 
             $file = $request->file('image') ?: ($request->file('video') ?: $request->file('media'));
             if ($file) {
@@ -3537,6 +3759,9 @@ class GoogleBusinessController extends Controller
                 $isVideo = str_starts_with($mime, 'video/') || in_array($originalExtension, $allowedVideoExtensions, true);
 
                 if ($isVideo) {
+                    if ($file->getSize() > 50 * 1024 * 1024) {
+                        return response()->json(['error' => 'Uploaded video exceeds maximum 50MB limit.'], 413);
+                    }
                     if (! in_array($originalExtension, $allowedVideoExtensions, true) || ! in_array($mime, $allowedVideoMimes, true)) {
                         return response()->json(['error' => 'Unsupported video format. Allowed formats: MP4, MOV, WEBM, M4V.'], 422);
                     }
@@ -3555,16 +3780,21 @@ class GoogleBusinessController extends Controller
                     ]);
                 }
 
+                if ($file->getSize() > 15 * 1024 * 1024) {
+                    return response()->json(['error' => 'Uploaded image exceeds maximum 15MB limit.'], 413);
+                }
+
                 // Verify image format and integrity
                 if (! in_array($originalExtension, $allowedImageExtensions, true) || ! in_array($mime, $allowedImageMimes, true)) {
                     return response()->json(['error' => 'Unsupported image format. Allowed formats: JPG, JPEG, PNG, WEBP, GIF, BMP, AVIF.'], 422);
                 }
 
                 $imgCheck = @getimagesize($rawTempPath);
-                if (! $imgCheck) {
-                    return response()->json(['error' => 'Uploaded file is not a valid or readable image.'], 422);
+                if (! $imgCheck || ! in_array($imgCheck[2] ?? 0, $allowedImageTypes, true)) {
+                    return response()->json(['error' => 'Uploaded file is not a valid or readable raster image.'], 422);
                 }
 
+                $detectedImageType = $imgCheck[2];
                 $originalExtension = $originalExtension ?: 'jpg';
             } elseif ($request->filled('image_base64') || ($request->filled('image') && is_string($request->input('image')) && str_starts_with($request->input('image'), 'data:image/'))) {
                 $base64String = (string) ($request->input('image_base64') ?: $request->input('image'));
@@ -3582,8 +3812,12 @@ class GoogleBusinessController extends Controller
                     return response()->json(['error' => 'Invalid image base64 format.'], 422);
                 }
 
-                $decoded = base64_decode($base64Data);
-                if ($decoded === false || empty($decoded)) {
+                if (strlen($base64Data) > 14 * 1024 * 1024) {
+                    return response()->json(['error' => 'Encoded base64 image exceeds maximum allowed size (10MB).'], 413);
+                }
+
+                $decoded = base64_decode($base64Data, true);
+                if ($decoded === false || empty($decoded) || strlen($decoded) > 10 * 1024 * 1024) {
                     return response()->json(['error' => 'Invalid image base64 data'], 400);
                 }
 
@@ -3591,12 +3825,13 @@ class GoogleBusinessController extends Controller
                 file_put_contents($tempFile, $decoded);
 
                 $imgCheck = @getimagesize($tempFile);
-                if (! $imgCheck) {
+                if (! $imgCheck || ! in_array($imgCheck[2] ?? 0, $allowedImageTypes, true)) {
                     @unlink($tempFile);
 
-                    return response()->json(['error' => 'Decoded base64 is not a valid image.'], 422);
+                    return response()->json(['error' => 'Decoded base64 is not a valid raster image.'], 422);
                 }
 
+                $detectedImageType = $imgCheck[2];
                 $rawTempPath = $tempFile;
             } else {
                 if (! empty($_FILES['image']['error']) && $_FILES['image']['error'] === UPLOAD_ERR_INI_SIZE) {
@@ -3619,8 +3854,17 @@ class GoogleBusinessController extends Controller
             if ($converted) {
                 $finalFilename = $jpgFilename;
             } else {
-                // Ensure only strictly whitelisted image extension is used
-                $safeExt = in_array($originalExtension, ['png', 'gif', 'bmp', 'avif'], true) ? $originalExtension : 'jpg';
+                $extMap = [
+                    IMAGETYPE_JPEG => 'jpg',
+                    IMAGETYPE_PNG => 'png',
+                    IMAGETYPE_GIF => 'gif',
+                    IMAGETYPE_WEBP => 'webp',
+                    IMAGETYPE_BMP => 'bmp',
+                ];
+                if (defined('IMAGETYPE_AVIF')) {
+                    $extMap[IMAGETYPE_AVIF] = 'avif';
+                }
+                $safeExt = $extMap[$detectedImageType ?? 0] ?? 'jpg';
                 $finalFilename = $uniqueId.'.'.$safeExt;
                 $finalPath = $dir.DIRECTORY_SEPARATOR.$finalFilename;
                 copy($rawTempPath, $finalPath);
@@ -3683,6 +3927,10 @@ class GoogleBusinessController extends Controller
      */
     public function extractPostFromLink(Request $request)
     {
+        if (! Auth::check()) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
         $raw = trim((string) $request->input('content', ''));
         if (empty($raw)) {
             return response()->json(['error' => 'No URL or content provided'], 400);
@@ -3794,7 +4042,7 @@ class GoogleBusinessController extends Controller
 
                     foreach ($userAgents as $ua) {
                         try {
-                            $response = Http::withHeaders([
+                            $response = Http::withOptions(['allow_redirects' => false])->withHeaders([
                                 'User-Agent' => $ua,
                                 'Accept' => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                                 'Accept-Language' => 'en-US,en;q=0.9,hi;q=0.8',
@@ -3936,7 +4184,7 @@ class GoogleBusinessController extends Controller
             $downloadUrl = html_entity_decode($extractedPhotoUrl, ENT_QUOTES | ENT_HTML5, 'UTF-8');
             if ($this->isSafePublicUrl($downloadUrl)) {
                 try {
-                    $imgResponse = Http::withHeaders([
+                    $imgResponse = Http::withOptions(['allow_redirects' => false])->withHeaders([
                         'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                         'Accept' => 'image/*',
                     ])->timeout(10)->get($downloadUrl);
@@ -4086,6 +4334,10 @@ class GoogleBusinessController extends Controller
      */
     public function generateAiPost(Request $request)
     {
+        if ($denied = $this->authorizeLocationAccess($request->input('locationName'), false)) {
+            return $denied;
+        }
+
         $topicType = $request->input('topicType', 'STANDARD');
         $businessName = $request->input('businessName', 'Our Business');
         $promptTopic = $request->input('promptTopic', 'Special Update');
@@ -4177,6 +4429,10 @@ class GoogleBusinessController extends Controller
             return response()->json(['services' => []]);
         }
 
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+
         $v1Name = $this->resolveLocationV1Name($locationParam);
         $locKey = 'gbp_services_'.md5($v1Name ?: $locationParam);
         $forceRefresh = $request->boolean('refresh', false);
@@ -4255,12 +4511,16 @@ class GoogleBusinessController extends Controller
      */
     public function createService(Request $request)
     {
+        $locationParam = $request->input('locationName');
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
             return response()->json(['error' => 'Not authenticated with Google'], 401);
         }
 
-        $locationParam = $request->input('locationName');
         $v1Name = $this->resolveLocationV1Name($locationParam);
         if (! $v1Name) {
             return response()->json(['error' => 'Invalid location specified'], 400);
@@ -4350,12 +4610,16 @@ class GoogleBusinessController extends Controller
      */
     public function deleteService(Request $request, $id)
     {
+        $locationParam = $request->input('locationName') ?: $request->query('locationName');
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
             return response()->json(['error' => 'Not authenticated with Google'], 401);
         }
 
-        $locationParam = $request->input('locationName') ?: $request->query('locationName');
         $v1Name = $this->resolveLocationV1Name($locationParam);
         if (! $v1Name) {
             return response()->json(['success' => true]);
@@ -4432,17 +4696,25 @@ class GoogleBusinessController extends Controller
      */
     public function syncSheets(Request $request)
     {
+        if ($denied = $this->authorizeLocationAccess($request->input('locationName'), false)) {
+            return $denied;
+        }
+
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
             return response()->json(['error' => 'Not authenticated with Google. Please log in first.'], 401);
         }
 
-        $spreadsheetId = $request->input('spreadsheetId');
+        $spreadsheetId = trim((string) $request->input('spreadsheetId', ''));
         $data = $request->input('data', []);
         $sheetTitle = $request->input('sheetTitle', 'Sheet1');
 
         if (! $spreadsheetId) {
             return response()->json(['error' => 'Spreadsheet ID is required.'], 422);
+        }
+
+        if (! $this->isValidSpreadsheetId($spreadsheetId)) {
+            return response()->json(['error' => 'Invalid Spreadsheet ID format.'], 422);
         }
 
         if (empty($data)) {
@@ -4497,6 +4769,11 @@ class GoogleBusinessController extends Controller
     public function getSheetInfo(Request $request)
     {
         $locationParam = $request->input('locationName', $request->query('locationName', 'default'));
+        $isMutation = $request->boolean('disconnect') || ! empty($request->input('spreadsheetId'));
+        if ($denied = $this->authorizeLocationAccess($locationParam === 'default' ? '' : $locationParam, $isMutation)) {
+            return $denied;
+        }
+
         $v1Name = $this->resolveLocationV1Name($locationParam);
         $key = 'gbp_linked_sheet_'.md5((string) ($v1Name ?: $locationParam));
 
@@ -4510,9 +4787,12 @@ class GoogleBusinessController extends Controller
         // If manual spreadsheetId provided to link
         $manualId = $request->input('spreadsheetId');
         if (! empty($manualId)) {
-            $cleanId = trim($manualId);
-            if (preg_match('#/d/([a-zA-Z0-9-_]+)#', $cleanId, $matches)) {
+            $cleanId = trim((string) $manualId);
+            if (preg_match('#/d/([a-zA-Z0-9_-]+)#', $cleanId, $matches)) {
                 $cleanId = $matches[1];
+            }
+            if (! $this->isValidSpreadsheetId($cleanId)) {
+                return response()->json(['error' => 'Invalid Spreadsheet ID or URL.'], 422);
             }
             $sheetData = [
                 'spreadsheetId' => $cleanId,
@@ -4535,12 +4815,16 @@ class GoogleBusinessController extends Controller
      */
     public function createOrLinkSheet(Request $request)
     {
+        $locationParam = $request->input('locationName', 'default');
+        if ($denied = $this->authorizeLocationAccess($locationParam === 'default' ? '' : $locationParam, true)) {
+            return $denied;
+        }
+
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
             return response()->json(['error' => 'Not authenticated with Google. Please log in first.'], 401);
         }
 
-        $locationParam = $request->input('locationName', 'default');
         $locationTitle = $request->input('locationTitle', 'Google Business Profile');
         $v1Name = $this->resolveLocationV1Name($locationParam);
         $key = 'gbp_linked_sheet_'.md5((string) ($v1Name ?: $locationParam));
@@ -4634,6 +4918,10 @@ class GoogleBusinessController extends Controller
             return response()->json(['hours' => $defaultSchedule]);
         }
 
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+
         $v1Name = $this->resolveLocationV1Name($locationParam);
         $locKey = 'gbp_hours_'.md5($v1Name ?: $locationParam);
         $forceRefresh = $request->boolean('refresh', false);
@@ -4718,17 +5006,21 @@ class GoogleBusinessController extends Controller
      */
     public function updateHours(Request $request)
     {
-        $accessToken = $this->getValidAccessToken();
-        if (! $accessToken) {
-            return response()->json(['error' => 'Not authenticated with Google'], 401);
-        }
-
         $hours = $request->input('hours');
         if (! is_array($hours)) {
             return response()->json(['error' => 'Invalid hours format'], 400);
         }
 
         $locationParam = $request->input('locationName') ?: $request->query('locationName');
+        if ($denied = $this->authorizeLocationAccess($locationParam, true)) {
+            return $denied;
+        }
+
+        $accessToken = $this->getValidAccessToken();
+        if (! $accessToken) {
+            return response()->json(['error' => 'Not authenticated with Google'], 401);
+        }
+
         $v1Name = $this->resolveLocationV1Name($locationParam);
 
         if (! $v1Name) {
@@ -4793,6 +5085,11 @@ class GoogleBusinessController extends Controller
         $locationParam = $request->input('locationName', $request->query('locationName'));
         $customReviewUrl = $request->input('customReviewUrl', $request->query('customReviewUrl'));
 
+        $isMutation = $request->isMethod('POST') || $request->boolean('reset') || ! empty($customReviewUrl);
+        if ($denied = $this->authorizeLocationAccess($locationParam, $isMutation)) {
+            return $denied;
+        }
+
         $v1Name = $this->resolveLocationV1Name($locationParam);
         $cacheKey = 'custom_review_url_'.md5((string) ($v1Name ?: ($locationParam ?: $businessName)));
         $cacheLinkKey = 'gbp_review_link_'.md5((string) ($v1Name ?: ($locationParam ?: $businessName)));
@@ -4804,7 +5101,12 @@ class GoogleBusinessController extends Controller
             $this->clearServerData($cacheLinkKey);
             $customReviewUrl = null;
         } elseif (! empty($customReviewUrl)) {
-            session([$cacheKey => trim($customReviewUrl)]);
+            $trimmedCustomUrl = trim((string) $customReviewUrl);
+            $scheme = strtolower((string) parse_url($trimmedCustomUrl, PHP_URL_SCHEME));
+            if (! filter_var($trimmedCustomUrl, FILTER_VALIDATE_URL) || ! in_array($scheme, ['http', 'https'], true)) {
+                return response()->json(['error' => 'Invalid customReviewUrl provided. Only http/https URLs are allowed.'], 422);
+            }
+            session([$cacheKey => $trimmedCustomUrl]);
         }
 
         $savedCustom = session($cacheKey);
@@ -4895,6 +5197,10 @@ class GoogleBusinessController extends Controller
     public function getAiSentiment(Request $request)
     {
         $locationName = $request->input('locationName') ?: $request->query('locationName');
+        if ($denied = $this->authorizeLocationAccess($locationName, true)) {
+            return $denied;
+        }
+
         $v1Name = $this->resolveLocationV1Name($locationName);
         $sentimentKey = $locationName ? 'gbp_sentiment_'.md5($v1Name ?: $locationName) : null;
         $forceRefresh = $request->boolean('refresh', false);
@@ -5116,6 +5422,10 @@ class GoogleBusinessController extends Controller
      */
     public function getAiSettings()
     {
+        if (! Auth::check()) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
         $enabled = $this->isGeminiAiEnabled();
         $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
         $model = config('services.gemini.model', 'gemini-2.5-flash');
@@ -5135,10 +5445,8 @@ class GoogleBusinessController extends Controller
      */
     public function updateAiSettings(Request $request)
     {
-        if (! app()->environment('testing')) {
-            if (! Auth::check() || ! Auth::user()->isAdmin()) {
-                return response()->json(['error' => 'Unauthorized. Super Admin session required to change AI settings.'], 403);
-            }
+        if ($denied = $this->authorizeAdminOnly('Unauthorized. Super Admin session required to change AI settings.')) {
+            return $denied;
         }
 
         $enabled = $request->boolean('enabled');
@@ -5279,6 +5587,10 @@ class GoogleBusinessController extends Controller
     public function getAiRules(Request $request)
     {
         $locationName = $request->query('locationName');
+        if ($denied = $this->authorizeLocationAccess($locationName, false)) {
+            return $denied;
+        }
+
         $rules = $this->getAiRulesArray($locationName ?: null);
         $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
 
@@ -5297,10 +5609,8 @@ class GoogleBusinessController extends Controller
      */
     public function updateAiRules(Request $request)
     {
-        if (! app()->environment('testing')) {
-            if (! Auth::check() || ! Auth::user()->isAdmin()) {
-                return response()->json(['error' => 'Unauthorized. Super Admin session required to change AI rules.'], 403);
-            }
+        if ($denied = $this->authorizeAdminOnly('Unauthorized. Super Admin session required to change AI rules.')) {
+            return $denied;
         }
 
         $locationName = $request->input('locationName');
@@ -5398,6 +5708,15 @@ class GoogleBusinessController extends Controller
      */
     public function getMultiProfileReport(Request $request)
     {
+        if (! Auth::check()) {
+            return response()->json([
+                'success' => false,
+                'authenticated' => false,
+                'message' => 'Unauthenticated.',
+                'locations' => [],
+            ], 401);
+        }
+
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
             return response()->json([
@@ -5592,7 +5911,7 @@ class GoogleBusinessController extends Controller
             foreach ($preparedLocations as $index => $loc) {
                 $v4Name = $loc['v4Name'] ?? null;
                 if (! empty($v4Name)) {
-                    $pool->as('loc_'.$index)->withoutVerifying()->timeout(12)->connectTimeout(4)
+                    $pool->as('loc_'.$index)->timeout(12)->connectTimeout(4)
                         ->withToken($accessToken)
                         ->get("https://mybusiness.googleapis.com/v4/{$v4Name}/reviews", ['pageSize' => 50]);
                 }
@@ -5660,7 +5979,7 @@ class GoogleBusinessController extends Controller
                 $pageToken = $resp->json('nextPageToken');
                 if (! $hasOlderThanToday && ! empty($pageToken) && count($rawReviews) >= 50) {
                     try {
-                        $p2 = Http::withoutVerifying()->timeout(8)->connectTimeout(3)->withToken($accessToken)
+                        $p2 = Http::timeout(8)->connectTimeout(3)->withToken($accessToken)
                             ->get("https://mybusiness.googleapis.com/v4/{$v4Name}/reviews", [
                                 'pageSize' => 50,
                                 'pageToken' => $pageToken,
@@ -5921,24 +6240,16 @@ class GoogleBusinessController extends Controller
      */
     public function saveProfileSnapshot(Request $request)
     {
-        if (! app()->environment('testing')) {
-            if (! Auth::check()) {
-                return response()->json(['error' => 'Unauthenticated.'], 401);
-            }
-        }
-
         $locName = $request->input('locationName');
-        $beforeCount = (int) $request->input('beforeTodayReviews', 0);
-
         if (! $locName) {
             return response()->json(['error' => 'locationName is required'], 422);
         }
 
-        if (Auth::check() && ! Auth::user()->isAdmin()) {
-            if (! Auth::user()->canAccessLocation('', $locName)) {
-                return response()->json(['error' => 'Unauthorized: You can only adjust baselines for your assigned profile.'], 403);
-            }
+        if ($denied = $this->authorizeLocationAccess($locName, true)) {
+            return $denied;
         }
+
+        $beforeCount = (int) $request->input('beforeTodayReviews', 0);
 
         $tz = 'Asia/Kolkata';
         $todayDate = $this->getBusinessDate();
@@ -6304,9 +6615,14 @@ class GoogleBusinessController extends Controller
      */
     public function handleReviewTargets(Request $request)
     {
+        /** @var User|null $user */
         $user = Auth::user();
+        if (! $user) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
         $token = $this->getPersistentToken() ?? [];
-        $userEmail = $token['user_email'] ?? ($user ? $user->email : 'default');
+        $userEmail = $token['user_email'] ?? $user->email;
 
         $tz = 'Asia/Kolkata';
         $todayDate = $this->getBusinessDate();
@@ -6324,7 +6640,14 @@ class GoogleBusinessController extends Controller
 
         if ($request->isMethod('POST')) {
             $targets = $request->input('targets');
-            if (is_array($targets)) {
+            if (! is_array($targets)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Invalid targets data provided',
+                ], 422);
+            }
+
+            if ($user->isAdmin()) {
                 $this->saveServerData($storageKey, $targets);
 
                 return response()->json([
@@ -6335,16 +6658,43 @@ class GoogleBusinessController extends Controller
                 ]);
             }
 
+            // Members can only modify targets for profiles they are explicitly assigned to
+            $existingTargets = $this->getServerData($storageKey);
+            if (! is_array($existingTargets)) {
+                $existingTargets = [];
+            }
+
+            $allowedSubmitted = [];
+            foreach ($targets as $locId => $val) {
+                $locKey = (string) $locId;
+                $locTitle = $this->resolveLocationTitleForAuth($locKey);
+                if ($user->canAccessLocation($locTitle, $locKey)) {
+                    $existingTargets[$locKey] = $val;
+                    $allowedSubmitted[$locKey] = $val;
+                }
+            }
+
+            if (empty($allowedSubmitted)) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'Unauthorized: You can only update targets for your assigned profile.',
+                ], 403);
+            }
+
+            $this->saveServerData($storageKey, $existingTargets);
+
             return response()->json([
-                'success' => false,
-                'message' => 'Invalid targets data provided',
-            ], 422);
+                'success' => true,
+                'message' => 'Review targets saved successfully',
+                'weekStart' => $weekStartStr,
+                'targets' => $allowedSubmitted,
+            ]);
         }
 
-        // GET request: load saved targets and compute real delivery per profile for each day
-        $savedTargets = $this->getServerData($storageKey);
-        if (! is_array($savedTargets)) {
-            $savedTargets = [];
+        // GET request: load saved targets and compute real delivery per authorized profile
+        $rawSavedTargets = $this->getServerData($storageKey);
+        if (! is_array($rawSavedTargets)) {
+            $rawSavedTargets = [];
         }
 
         // Construct dates for Monday (0) through Sunday (6)
@@ -6353,12 +6703,26 @@ class GoogleBusinessController extends Controller
             $weekDates[$d] = $weekStart->copy()->addDays($d)->toDateString();
         }
 
-        // Load multi-profile report to get all active locations
+        // Load multi-profile report to get authorized locations
         $reportKey = 'gbp_multi_report_'.md5($userEmail);
         $currentSavedReport = $this->getServerData($reportKey);
-        $locations = (is_array($currentSavedReport) && ! empty($currentSavedReport['locations']))
+        $rawLocations = (is_array($currentSavedReport) && ! empty($currentSavedReport['locations']))
             ? $currentSavedReport['locations']
             : [];
+        $locations = $this->filterLocationsForUser($rawLocations);
+
+        if ($user->isAdmin()) {
+            $savedTargets = $rawSavedTargets;
+        } else {
+            $savedTargets = [];
+            foreach ($rawSavedTargets as $locKey => $val) {
+                $locKeyStr = (string) $locKey;
+                $locTitle = $this->resolveLocationTitleForAuth($locKeyStr);
+                if ($user->canAccessLocation($locTitle, $locKeyStr)) {
+                    $savedTargets[$locKeyStr] = $val;
+                }
+            }
+        }
 
         // Preload archived reports for the days of the week that are in the past
         $archivedReportsByDate = [];
@@ -6473,6 +6837,38 @@ class GoogleBusinessController extends Controller
      */
     public function renderWidgetPreview(Request $request)
     {
+        $locationParam = trim((string) $request->query('locationName', $request->query('location', '')));
+        if ($locationParam === '') {
+            $theme = $request->query('theme', 'light');
+            if (! in_array($theme, ['light', 'dark', 'glass'], true)) {
+                $theme = 'light';
+            }
+            $layout = $request->query('layout', 'carousel');
+            if (! in_array($layout, ['carousel', 'grid', 'badge', 'list'], true)) {
+                $layout = 'carousel';
+            }
+            $hideHeader = filter_var($request->query('hideHeader', $request->query('hide_header', false)), FILTER_VALIDATE_BOOLEAN);
+            $accent = (string) $request->query('accent', '#2563eb');
+            if (! preg_match('/^#[0-9a-fA-F]{3,8}$/', $accent)) {
+                $accent = '#2563eb';
+            }
+
+            return response()->view('widget', [
+                'profile' => [
+                    'title' => trim((string) $request->query('title', 'Google Customer Reviews')) ?: 'Google Customer Reviews',
+                    'subtitle' => trim((string) $request->query('subtitle', '')) ?: 'Verified customer feedback',
+                    'averageRating' => 5.0,
+                    'totalReviewCount' => 0,
+                    'writeReviewUrl' => 'https://search.google.com/local/writereview',
+                ],
+                'reviews' => [],
+                'theme' => $theme,
+                'layout' => $layout,
+                'hideHeader' => $hideHeader,
+                'accent' => $accent,
+            ]);
+        }
+
         $widgetData = $this->buildWidgetData($request);
 
         if (! $widgetData['locationFound']) {
@@ -6520,7 +6916,7 @@ class GoogleBusinessController extends Controller
      */
     protected function buildWidgetData(Request $request): array
     {
-        $locationParam = $request->query('locationName', $request->query('location', ''));
+        $locationParam = trim((string) $request->query('locationName', $request->query('location', '')));
         $theme = $request->query('theme', 'light');
         if (! in_array($theme, ['light', 'dark', 'glass'])) {
             $theme = 'light';
@@ -6540,105 +6936,48 @@ class GoogleBusinessController extends Controller
         }
         $limit = max(1, min(100, (int) $request->query('limit', 20)));
 
-        // 1. Resolve Location & Profile across cached profiles and known institutional branches
+        if ($locationParam === '') {
+            return [
+                'locationFound' => false,
+            ];
+        }
+
+        // Resolve Location strictly from cached connected GBP profiles via exact match (never expose hardcoded profile lists or guessing)
         $matchedLoc = null;
-        $token = $this->getPersistentToken() ?? [];
+        $token = $this->getPersistentToken()
+            ?? Cache::get('gbp_system_google_token')
+            ?? Cache::get('gbp_persistent_google_token')
+            ?? $this->getServerData('gbp_system_google_token')
+            ?? $this->getServerData('gbp_persistent_google_token')
+            ?? [];
         $accountKey = 'gbp_locations_'.md5($token['user_email'] ?? 'default');
         $cachedLocations = $this->getServerData($accountKey) ?: [];
-        $knownProfiles = $this->getKnownBusinessProfiles();
-
-        // Build merged candidate list (cached first, then known branches)
         $candidateLocations = is_array($cachedLocations) ? $cachedLocations : [];
-        $knownKeys = [];
-        foreach ($candidateLocations as $cl) {
-            $k = $cl['id'] ?? ($cl['storeCode'] ?? ($cl['name'] ?? ''));
-            if ($k) {
-                $knownKeys[$k] = true;
-            }
-        }
-        foreach ($knownProfiles as $kp) {
-            $k = $kp['id'] ?? ($kp['storeCode'] ?? ($kp['name'] ?? ''));
-            if (! isset($knownKeys[$k])) {
-                $candidateLocations[] = $kp;
-                $knownKeys[$k] = true;
-            }
-        }
 
         if (! empty($candidateLocations)) {
-            if (! empty($locationParam)) {
-                $cleanLocationParam = preg_replace('#^accounts/[^/]+/locations/#', '', $locationParam);
-                $cleanLocationParam = preg_replace('#^locations/#', '', $cleanLocationParam);
-                $lowerParam = strtolower(trim($locationParam));
-                $cleanLowerParam = strtolower(trim($cleanLocationParam));
+            $cleanLocationParam = preg_replace('#^accounts/[^/]+/locations/#', '', $locationParam);
+            $cleanLocationParam = preg_replace('#^locations/#', '', $cleanLocationParam);
+            $lowerParam = strtolower(trim($locationParam));
+            $cleanLowerParam = strtolower(trim($cleanLocationParam));
 
-                // Pass 1: Exact ID, name, storeCode, or full title match
-                foreach ($candidateLocations as $loc) {
-                    $cleanLocationName = preg_replace('#^accounts/[^/]+/locations/#', '', $loc['v4Name'] ?? '');
-                    $cleanLocationName = preg_replace('#^locations/#', '', $loc['name'] ?? ($loc['id'] ?? $cleanLocationName));
-                    $locTitle = strtolower(trim($loc['title'] ?? ''));
+            // Exact ID, name, storeCode, or full title match only
+            foreach ($candidateLocations as $loc) {
+                $cleanLocationName = preg_replace('#^accounts/[^/]+/locations/#', '', $loc['v4Name'] ?? '');
+                $cleanLocationName = preg_replace('#^locations/#', '', $loc['name'] ?? ($loc['id'] ?? $cleanLocationName));
+                $locTitle = strtolower(trim($loc['title'] ?? ''));
 
-                    if (($loc['name'] ?? '') === $locationParam ||
-                        ($loc['v4Name'] ?? '') === $locationParam ||
-                        ($loc['title'] ?? '') === $locationParam ||
-                        $locTitle === $lowerParam ||
-                        $locTitle === $cleanLowerParam ||
-                        ($loc['storeCode'] ?? '') === $locationParam ||
-                        $cleanLocationName === $cleanLocationParam ||
-                        ($loc['storeCode'] ?? '') === $cleanLocationParam ||
-                        ($loc['id'] ?? '') === $cleanLocationParam) {
-                        $matchedLoc = $loc;
-                        break;
-                    }
+                if (($loc['name'] ?? '') === $locationParam ||
+                    ($loc['v4Name'] ?? '') === $locationParam ||
+                    ($loc['title'] ?? '') === $locationParam ||
+                    ($locTitle !== '' && $locTitle === $lowerParam) ||
+                    ($locTitle !== '' && $locTitle === $cleanLowerParam) ||
+                    (! empty($loc['storeCode']) && $loc['storeCode'] === $locationParam) ||
+                    ($cleanLocationName !== '' && $cleanLocationName === $cleanLocationParam) ||
+                    (! empty($loc['storeCode']) && $loc['storeCode'] === $cleanLocationParam) ||
+                    (! empty($loc['id']) && $loc['id'] === $cleanLocationParam)) {
+                    $matchedLoc = $loc;
+                    break;
                 }
-
-                // Pass 2: Substring title match
-                if (! $matchedLoc) {
-                    foreach ($candidateLocations as $loc) {
-                        $locTitle = strtolower(trim($loc['title'] ?? ''));
-                        if (str_contains($locTitle, $cleanLowerParam) || str_contains($cleanLowerParam, $locTitle)) {
-                            $matchedLoc = $loc;
-                            break;
-                        }
-                    }
-                }
-
-                // Pass 3: Common institution branch keyword match
-                if (! $matchedLoc) {
-                    $branchKeywords = [
-                        'hospital' => 'Prince Hospital',
-                        'floreto' => 'Floreto World School',
-                        'piprali' => 'PCP Sikar (Prime Branch)',
-                        'prime' => 'PCP Sikar (Prime Branch)',
-                        'pcp' => 'PCP Sikar (Prime Branch)',
-                        'defence' => 'Prince Defence Academy',
-                        'pda' => 'Prince Defence Academy',
-                        'sainik' => 'Prince Sainik School',
-                        'rbse' => 'Prince RBSE School',
-                        'academy' => 'Prince Academy of Higher Education',
-                        'college' => 'Prince College Sikar',
-                        'jaipur' => 'PCP Jaipur',
-                    ];
-                    foreach ($branchKeywords as $kw => $targetTitle) {
-                        if (str_contains($cleanLowerParam, $kw)) {
-                            foreach ($candidateLocations as $loc) {
-                                if (stripos($loc['title'] ?? '', $targetTitle) !== false || stripos($loc['title'] ?? '', $kw) !== false) {
-                                    $matchedLoc = $loc;
-                                    break 2;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (! $matchedLoc) {
-                if (! empty($locationParam)) {
-                    return [
-                        'locationFound' => false,
-                    ];
-                }
-
-                $matchedLoc = $candidateLocations[0];
             }
         }
 
@@ -6744,22 +7083,7 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        // If still no reviews, retrieve branch fallback or branch-specific authentic reviews
-        if (empty($rawReviews)) {
-            $fallback = $this->getProfileFallbackData($targetKeyName, $v4Name);
-            if ($fallback && ! empty($fallback['reviews'])) {
-                $rawReviews = $fallback['reviews'];
-                $averageRating = (float) ($fallback['averageRating'] ?? $averageRating);
-                $totalReviewCount = (int) ($fallback['totalReviewCount'] ?? $totalReviewCount);
-            }
-        }
-
-        if (empty($rawReviews)) {
-            $rawReviews = $this->getBranchSpecificSampleReviews($businessTitle, $averageRating);
-            if ($totalReviewCount <= 0) {
-                $totalReviewCount = count($rawReviews) * 25;
-            }
-        }
+        // Only serve genuine cached or live reviews for the matched location; do not fabricate sample reviews.
 
         // 3. Format and Filter Reviews for the Widget
         $formattedReviews = [];
@@ -6824,10 +7148,8 @@ class GoogleBusinessController extends Controller
      */
     public function clearServerCache(Request $request)
     {
-        if (! app()->environment('testing')) {
-            if (! Auth::check() || ! Auth::user()->isAdmin()) {
-                return response()->json(['error' => 'Unauthorized. Super Admin session required to clear server cache.'], 403);
-            }
+        if ($denied = $this->authorizeAdminOnly('Unauthorized. Super Admin session required to clear server cache.')) {
+            return $denied;
         }
 
         $deleted = 0;

@@ -47,9 +47,13 @@ class GoogleAccountIsolationTest extends TestCase
 
     public function test_locations_are_loaded_from_google_instead_of_a_previous_report_cache(): void
     {
+        $admin = User::factory()->create(['role' => 'admin', 'status' => 'active']);
+        $this->actingAs($admin);
+
         session(['google_token' => [
             'access_token' => 'current-google-token',
             'user_email' => 'owner@example.com',
+            'panel_user_id' => $admin->id,
         ]]);
         Cache::forever('gbp_locations_'.md5('owner@example.com'), [[
             'name' => 'locations/old-profile',
@@ -115,6 +119,9 @@ class GoogleAccountIsolationTest extends TestCase
 
     public function test_new_google_email_with_no_locations_does_not_receive_old_default_locations(): void
     {
+        $admin = User::factory()->create(['role' => 'admin', 'status' => 'active']);
+        $this->actingAs($admin);
+
         Cache::forever('gbp_locations_default', [[
             'name' => 'locations/old-profile',
             'v4Name' => 'accounts/old/locations/old-profile',
@@ -124,6 +131,7 @@ class GoogleAccountIsolationTest extends TestCase
         session(['google_token' => [
             'access_token' => 'new-google-token',
             'user_email' => 'new-user@example.com',
+            'panel_user_id' => $admin->id,
         ]]);
 
         Http::preventStrayRequests();

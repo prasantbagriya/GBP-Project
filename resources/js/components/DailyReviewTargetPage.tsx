@@ -44,12 +44,15 @@ import {
 import { Location, ProfileReportItem, MultiProfileReportData, PanelUser } from '../types';
 import { getBusinessShiftedDate, formatLocalDate } from '../utils/dateUtils';
 import { isItemAllowedForMember } from '../utils/profileIsolation';
+import { escapeHtml } from '../utils/htmlUtils';
 import { 
   OFFICIAL_REVIEW_TEAM, 
   getAssignedStaffBracket, 
   getAssignedStaffMembersForProfile,
   getAssignedStaffPhone,
-  formatPhoneWithPlus91
+  formatPhoneWithPlus91,
+  setRuntimeTeamMembers,
+  registerProfileStaffMetadata
 } from '../utils/reviewTeam';
 
 export interface TargetMember {
@@ -197,7 +200,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   );
 
   // WhatsApp Options
-  const [whatsappPhone, setWhatsappPhone] = useState('+91 9610447938');
+  const [whatsappPhone, setWhatsappPhone] = useState('');
   const [copiedMsg, setCopiedMsg] = useState(false);
 
   // Helper: check if a day is completed or past (LOCKED)
@@ -227,6 +230,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         });
         const data = await res.json();
         if (res.ok && data.success && Array.isArray(data.members)) {
+          setRuntimeTeamMembers(data.members);
           setMembers(prev => {
             const merged = [...prev];
             data.members.forEach((dbM: any) => {
@@ -287,6 +291,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       if (res.ok) {
         const data: MultiProfileReportData = await res.json();
         if (data.locations) {
+          registerProfileStaffMetadata(data.locations);
           // Strict Profile Isolation: Non-admin members ONLY see their assigned profile
           if (currentUser && currentUser.role !== 'admin') {
             data.locations = data.locations.filter(l => isItemAllowedForMember(l.title || '', l.id || l.name || '', currentUser));
@@ -1180,7 +1185,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         <div class="header">
           <div>
             <h1 class="title">Google Business Profiles — Weekly Target & Achievement Report</h1>
-            <div class="sub">Week Period: ${weekInfo.formattedRange} | Total Profiles: ${activeProfiles.length}</div>
+            <div class="sub">Week Period: ${escapeHtml(weekInfo.formattedRange)} | Total Profiles: ${activeProfiles.length}</div>
           </div>
           <div style="text-align: right; font-weight: bold; color: #2563eb;">
             CONSOLIDATED WEEKLY REPORT
@@ -1237,7 +1242,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
               return `
                 <tr>
                   <td>${idx + 1}</td>
-                  <td><strong>${p.title}</strong> ${getAssignedStaffBracket(p.title)}</td>
+                  <td><strong>${escapeHtml(p.title)}</strong> ${escapeHtml(getAssignedStaffBracket(p.title))}</td>
                   <td>${p.averageRating} ★</td>
                   <td><strong>${weeklyTarget}</strong></td>
                   ${dailyT.map((t, dIdx) => {

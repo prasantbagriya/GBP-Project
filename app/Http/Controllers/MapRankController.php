@@ -21,6 +21,71 @@ class MapRankController extends Controller
     ) {}
 
     /**
+     * Determine if the authenticated user may access a campaign.
+     */
+    protected function canUserAccessCampaign(MapRankCampaign $campaign): bool
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user) {
+            return false;
+        }
+
+        if ($user->isAdmin() || (int) $campaign->user_id === (int) $user->id) {
+            return true;
+        }
+
+        return $user->canAccessLocation((string) $campaign->business_name, (string) ($campaign->location_name ?? ''));
+    }
+
+    /**
+     * Return a 401/403 response if the user cannot access the given campaign.
+     */
+    protected function authorizeCampaign(MapRankCampaign $campaign): ?JsonResponse
+    {
+        if (! Auth::check()) {
+            return response()->json(['success' => false, 'error' => 'Unauthenticated.'], 401);
+        }
+
+        if (! $this->canUserAccessCampaign($campaign)) {
+            return response()->json(['success' => false, 'error' => 'Unauthorized access to campaign.'], 403);
+        }
+
+        return null;
+    }
+
+    /**
+     * Authorize access to MapRank endpoints scoped by business_name / location_name.
+     */
+    protected function authorizeLocationParams(string $businessName, string $locationName): ?JsonResponse
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['success' => false, 'error' => 'Unauthenticated.'], 401);
+        }
+
+        if ($user->isAdmin()) {
+            return null;
+        }
+
+        if ($businessName === '' && $locationName === '') {
+            return response()->json(['success' => false, 'error' => 'Unauthorized: Profile identifier required.'], 403);
+        }
+
+        $titleToCheck = $businessName;
+        if ($titleToCheck === '' && $locationName !== '') {
+            $titleToCheck = app(GoogleBusinessController::class)->getLocationTitle($locationName) ?: '';
+        }
+
+        if (! $user->canAccessLocation($titleToCheck, $locationName !== '' ? $locationName : null)) {
+            return response()->json(['success' => false, 'error' => 'Unauthorized access to this profile.'], 403);
+        }
+
+        return null;
+    }
+
+    /**
      * List all rank tracking campaigns accessible to the authenticated user.
      */
     public function index(): JsonResponse
@@ -173,6 +238,9 @@ class MapRankController extends Controller
     public function scans(string $uuid): JsonResponse
     {
         $campaign = MapRankCampaign::where('uuid', $uuid)->firstOrFail();
+        if ($denied = $this->authorizeCampaign($campaign)) {
+            return $denied;
+        }
 
         return response()->json([
             'success' => true,
@@ -188,6 +256,14 @@ class MapRankController extends Controller
         $scan = MapRankScan::where('uuid', $uuid)
             ->with(['campaign', 'gridPoints'])
             ->firstOrFail();
+
+        if (! $scan->campaign) {
+            return response()->json(['success' => false, 'error' => 'Campaign not found.'], 404);
+        }
+
+        if ($denied = $this->authorizeCampaign($scan->campaign)) {
+            return $denied;
+        }
 
         return response()->json([
             'success' => true,
@@ -219,6 +295,10 @@ class MapRankController extends Controller
             ], 422);
         }
 
+        if ($denied = $this->authorizeLocationParams($businessName, $locationName)) {
+            return $denied;
+        }
+
         $campaigns = MapRankCampaign::query()
             ->with([
                 'scans' => fn ($q) => $q->where('status', 'completed')->latest('id')->limit(1),
@@ -226,6 +306,9 @@ class MapRankController extends Controller
             ])
             ->get()
             ->filter(function (MapRankCampaign $c) use ($locationName, $businessName): bool {
+                if (! $this->canUserAccessCampaign($c)) {
+                    return false;
+                }
                 if ($locationName !== '' && $c->location_name === $locationName) {
                     return true;
                 }
@@ -835,8 +918,7 @@ class MapRankController extends Controller
                             if ($pageToken) {
                                 $params['pageToken'] = $pageToken;
                             }
-                            $revRes = Http::withoutVerifying()
-                                ->timeout(10)
+                            $revRes = Http::timeout(10)
                                 ->connectTimeout(5)
                                 ->withToken($accessToken)
                                 ->get("https://mybusiness.googleapis.com/v4/{$locationName}/reviews", $params);
@@ -1243,6 +1325,10 @@ class MapRankController extends Controller
             ], 422);
         }
 
+        if ($denied = $this->authorizeLocationParams($businessName, $locationName)) {
+            return $denied;
+        }
+
         $campaigns = MapRankCampaign::query()
             ->with([
                 'scans' => fn ($q) => $q->where('status', 'completed')->latest('id')->limit(1),
@@ -1250,6 +1336,9 @@ class MapRankController extends Controller
             ])
             ->get()
             ->filter(function (MapRankCampaign $c) use ($locationName, $businessName): bool {
+                if (! $this->canUserAccessCampaign($c)) {
+                    return false;
+                }
                 if ($locationName !== '' && $c->location_name === $locationName) {
                     return true;
                 }
@@ -1457,6 +1546,10 @@ class MapRankController extends Controller
             return response()->json(['success' => false, 'error' => 'location_name is required.'], 422);
         }
 
+        if ($denied = $this->authorizeLocationParams($businessName, $locationName)) {
+            return $denied;
+        }
+
         /** @var GoogleBusinessController $gbpController */
         $gbpController = app(GoogleBusinessController::class);
         $cached = $gbpController->getServerData('gbp_reviews_'.md5($locationName));
@@ -1478,8 +1571,7 @@ class MapRankController extends Controller
             $accessToken = $gbpController->resolveAccessToken();
             if ($accessToken) {
                 try {
-                    $revRes = Http::withoutVerifying()
-                        ->timeout(8)
+                    $revRes = Http::timeout(8)
                         ->withToken($accessToken)
                         ->get("https://mybusiness.googleapis.com/v4/{$v4LocationName}/reviews", ['pageSize' => 50]);
                     if ($revRes->successful()) {
@@ -1598,6 +1690,9 @@ class MapRankController extends Controller
         $locationName = trim((string) ($request->input('location_name') ?: $request->query('location_name', '')));
         if ($locationName === '' || ! preg_match('/locations\/(\d+)/', $locationName, $m)) {
             return response()->json(['success' => false, 'error' => 'Valid GBP location_name is required.'], 422);
+        }
+        if ($denied = $this->authorizeLocationParams('', $locationName)) {
+            return $denied;
         }
         $locationId = $m[1];
 

@@ -6,7 +6,9 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
@@ -184,11 +186,34 @@ class TeamController extends Controller
             $user->status = $validated['status'];
         }
 
-        if (! empty($validated['password'])) {
+        $passwordChanged = ! empty($validated['password']);
+        $deactivated = isset($validated['status']) && $validated['status'] === 'inactive';
+
+        if ($passwordChanged) {
             $user->password = Hash::make($validated['password']);
         }
 
+        if ($passwordChanged || $deactivated) {
+            $user->setRememberToken(Str::random(60));
+        }
+
         $user->save();
+
+        if ($passwordChanged || $deactivated) {
+            try {
+                if ($currentUser->id === $user->id && $passwordChanged && $request->hasSession()) {
+                    $request->session()->put('auth_pwd_hash', sha1((string) $user->getAuthPassword()));
+                }
+                if (Schema::hasTable(config('session.table', 'sessions'))) {
+                    $query = DB::table(config('session.table', 'sessions'))->where('user_id', $user->id);
+                    if ($currentUser->id === $user->id && $request->hasSession()) {
+                        $query->where('id', '!=', $request->session()->getId());
+                    }
+                    $query->delete();
+                }
+            } catch (\Throwable $e) {
+            }
+        }
 
         return response()->json([
             'success' => true,
@@ -228,6 +253,13 @@ class TeamController extends Controller
         // Don't allow deleting the last admin
         if ($user->role === 'admin' && User::where('role', 'admin')->count() <= 1) {
             return response()->json(['error' => 'Cannot delete the only remaining admin in the system.'], 422);
+        }
+
+        try {
+            if (Schema::hasTable(config('session.table', 'sessions'))) {
+                DB::table(config('session.table', 'sessions'))->where('user_id', $user->id)->delete();
+            }
+        } catch (\Throwable $e) {
         }
 
         $user->delete();
