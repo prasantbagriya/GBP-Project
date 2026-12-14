@@ -129,6 +129,19 @@ export default function App() {
     }
   }, [panelUser]);
 
+  const [fcmBanner, setFcmBanner] = useState<{ title: string; body: string } | null>(null);
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail?.title) {
+        setFcmBanner({ title: detail.title, body: detail.body || '' });
+        setTimeout(() => setFcmBanner(null), 12000);
+      }
+    };
+    window.addEventListener('gbp_fcm_message', handler);
+    return () => window.removeEventListener('gbp_fcm_message', handler);
+  }, []);
+
   const cleanLocationKey = (k?: string | null): string => {
     if (!k) return '';
     return k.replace(/^accounts\/[^/]+\/locations\//, '').replace(/^locations\//, '').trim();
@@ -2568,6 +2581,24 @@ export default function App() {
       {/* Main Content Area */}
       <main onScroll={handleMainScroll} className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto sidebar-scroll pb-20 md:pb-8">
         {/* Sticky Header with Hamburger - Smoothly auto-hides on scroll down */}
+        {fcmBanner && (
+          <div className="bg-indigo-600 text-white px-4 py-2.5 text-xs flex items-center justify-between gap-3 z-40 shadow-md">
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-4 h-4 shrink-0" />
+              <div className="truncate">
+                <strong className="mr-1.5">{fcmBanner.title}:</strong>
+                <span>{fcmBanner.body}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFcmBanner(null)}
+              className="text-white/80 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         <header className={`h-14 sm:h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 flex items-center justify-between px-3 sm:px-6 md:px-8 text-sm shrink-0 sticky top-0 z-30 flex-nowrap overflow-hidden transition-transform duration-200 ease-in-out ${
           headerVisible ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
         }`}>

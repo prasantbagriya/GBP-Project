@@ -102,14 +102,23 @@ export async function registerWebPushToken(promptPermission: boolean = false): P
     if (!(window as any).__gbpFcmListening) {
       (window as any).__gbpFcmListening = true;
       messaging.onMessage((payload: any) => {
-        const title = payload?.notification?.title || 'Daily GBP Report — Share in Group';
-        const body = payload?.notification?.body || 'Daily GBP Review Report is ready.';
+        const title = payload?.notification?.title || payload?.data?.title || 'Daily GBP Report — Share in Group';
+        const body = payload?.notification?.body || payload?.data?.body || 'Daily GBP Review Report is ready.';
+        window.dispatchEvent(new CustomEvent('gbp_fcm_message', { detail: { title, body, data: payload?.data || {} } }));
         if (Notification.permission === 'granted') {
-          registration.showNotification(title, {
-            body,
-            icon: '/icons/icon-192.png',
-            tag: 'gbp-daily-report',
-          });
+          registration
+            .showNotification(title, {
+              body,
+              icon: '/icons/icon-192.png',
+              badge: '/icons/icon-192.png',
+              tag: 'gbp-daily-report-' + Date.now(),
+              requireInteraction: true,
+            })
+            .catch(() => {
+              try {
+                new Notification(title, { body, icon: '/icons/icon-192.png' });
+              } catch {}
+            });
         }
       });
     }
