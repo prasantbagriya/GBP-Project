@@ -125,7 +125,7 @@ class FirebaseNotificationService
             ];
 
             if ($device->platform === 'web') {
-                $message['webpush'] = [
+                $webpush = [
                     'headers' => [
                         'Urgency' => 'high',
                         'TTL' => '86400',
@@ -133,16 +133,18 @@ class FirebaseNotificationService
                     'notification' => [
                         'title' => $title,
                         'body' => $body,
-                        'icon' => url('/icons/icon-192.png'),
-                        'badge' => url('/icons/icon-192.png'),
+                        'icon' => '/icons/icon-192.png',
+                        'badge' => '/icons/icon-192.png',
                         'tag' => 'gbp-daily-report',
                         'renotify' => true,
                         'requireInteraction' => true,
                     ],
-                    'fcm_options' => [
-                        'link' => url('/?tab=whatsapp-report'),
-                    ],
                 ];
+                $appUrl = rtrim((string) config('app.url', ''), '/');
+                if (str_starts_with($appUrl, 'https://')) {
+                    $webpush['fcm_options'] = ['link' => $appUrl.'/?tab=whatsapp-report'];
+                }
+                $message['webpush'] = $webpush;
             } else {
                 $message['android'] = [
                     'priority' => 'HIGH',
@@ -174,7 +176,7 @@ class FirebaseNotificationService
                     $summary['failed']++;
                     $errBody = $response->json();
                     $errCode = (string) ($errBody['error']['details'][0]['errorCode'] ?? $errBody['error']['status'] ?? '');
-                    if (in_array($errCode, ['UNREGISTERED', 'NOT_FOUND', 'INVALID_ARGUMENT'], true) || $response->status() === 404) {
+                    if (in_array($errCode, ['UNREGISTERED', 'NOT_FOUND'], true) || $response->status() === 404) {
                         $device->update(['is_active' => false]);
                         $summary['deactivated']++;
                     }
