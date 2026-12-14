@@ -47,12 +47,14 @@ import {
   Smartphone,
   Target,
   Play,
-  Video
+  Video,
+  Bell
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Location, Review, Post, BusinessService, TabType, HubType, AiAutomationRules, PanelUser } from './types';
 import { GrowthTools } from './components/GrowthTools';
 import { AiRulesSettings } from './components/AiRulesSettings';
+import { registerWebPushToken } from './utils/firebasePush';
 import { DailyWhatsAppReport } from './components/DailyWhatsAppReport';
 import { WebsiteWidget } from './components/WebsiteWidget';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -113,6 +115,19 @@ export default function App() {
   // Locations & Selection
   const [locations, setLocations] = useState<Location[]>([]);
   const [selectedLocation, setSelectedLocation] = useState<string | null>(null);
+  const [pushStatus, setPushStatus] = useState<'default' | 'granted' | 'denied' | 'unsupported' | 'error'>(() => {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      return Notification.permission;
+    }
+    return 'unsupported';
+  });
+
+  useEffect(() => {
+    if (!panelUser) return;
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      registerWebPushToken(false).then(res => setPushStatus(res.status));
+    }
+  }, [panelUser]);
 
   const cleanLocationKey = (k?: string | null): string => {
     if (!k) return '';
@@ -2639,6 +2654,36 @@ export default function App() {
               </span>
               <span className={`w-1.5 h-1.5 rounded-full ${geminiEnabled ? 'bg-indigo-600' : 'bg-slate-400'}`} />
             </button>
+
+            {/* Push Notification Bell (12 PM & 5 PM Daily Report Alerts) */}
+            {panelUser && pushStatus !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await registerWebPushToken(true);
+                  setPushStatus(res.status);
+                }}
+                className={`h-8 sm:h-9 px-2 sm:px-2.5 border rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  pushStatus === 'granted'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : pushStatus === 'denied'
+                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                }`}
+                title={
+                  pushStatus === 'granted'
+                    ? 'Daily 12 PM & 5 PM Push Alerts Enabled'
+                    : pushStatus === 'denied'
+                    ? 'Browser notifications blocked — enable in browser site settings'
+                    : 'Enable 12 PM & 5 PM Daily Report Push Notifications'
+                }
+              >
+                <Bell className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">
+                  {pushStatus === 'granted' ? 'Alerts On' : pushStatus === 'denied' ? 'Blocked' : 'Enable Alerts'}
+                </span>
+              </button>
+            )}
 
             {/* Refresh Button with feedback */}
             <button 
