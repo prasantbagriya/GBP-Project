@@ -165,9 +165,9 @@ class FirebaseNotificationService
             }
         }
 
-        // Also broadcast to topic if configured and no individual tokens exist (or topic broadcast enabled)
+        // Also broadcast to topic if configured so native mobile apps subscribed to the topic always receive it
         $topic = trim((string) config('services.firebase.topic', ''));
-        if ($topic !== '' && $tokens->isEmpty()) {
+        if ($topic !== '') {
             try {
                 $response = Http::timeout(15)
                     ->withToken($accessToken)

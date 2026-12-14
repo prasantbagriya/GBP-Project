@@ -24,6 +24,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'api/chat/public/*',
             'api/auth/callback',
             'api/fb/callback',
+            'api/mobile/fcm-token',
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
