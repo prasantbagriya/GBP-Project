@@ -25,6 +25,25 @@ export const OFFICIAL_REVIEW_TEAM: ReviewTeamMember[] = [];
 let runtimeTeamMembers: ReviewTeamMember[] = [];
 const runtimeProfileStaffMap = new Map<string, ReviewTeamMember[]>();
 
+function splitAssignedWings(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const parts = trimmed.split(',').map((w) => w.trim()).filter(Boolean);
+  const hasLocationSuffix = parts.some((p) => {
+    const lower = p.toLowerCase();
+    return (
+      lower === 'sikar' ||
+      lower === 'jaipur' ||
+      lower === 'rajasthan' ||
+      lower === 'india' ||
+      lower.startsWith('sikar ') ||
+      lower.startsWith('sikar-') ||
+      lower.startsWith('jaipur ')
+    );
+  });
+  return hasLocationSuffix ? [trimmed] : parts;
+}
+
 export function setRuntimeTeamMembers(apiMembers: any[]): void {
   if (!Array.isArray(apiMembers)) return;
   runtimeTeamMembers = apiMembers
@@ -33,15 +52,12 @@ export function setRuntimeTeamMembers(apiMembers: any[]): void {
       const cleanName = String(m.name).trim();
       const rawWings: string[] = Array.isArray(m.assigned_wings) && m.assigned_wings.length > 0
         ? m.assigned_wings.map((w: any) => String(w).trim()).filter(Boolean)
-        : String(m.assigned_wing || m.wingName || '')
-            .split(',')
-            .map((w) => w.trim())
-            .filter(Boolean);
-      const wing = rawWings.filter((w) => w !== '*' && w.toLowerCase() !== 'all').join(', ');
+        : splitAssignedWings(String(m.assigned_wing || m.wingName || ''));
+      const wing = rawWings.filter((w) => w !== '*' && w.toLowerCase() !== 'all').join(' | ');
       const keywords = wing
         ? wing
             .toLowerCase()
-            .split(/[\s,\-\(\)\/]+/)
+            .split(/[\s,\-\(\)\/|]+/)
             .filter((k) => k.length >= 3)
         : [];
       const phone = String(m.phone || '').trim();
@@ -102,12 +118,12 @@ export function getAssignedStaffMembersForProfile(titleOrId: string = ''): Revie
       if (!m.wingName) return false;
       const wings = m.wingName
         .toLowerCase()
-        .split(',')
+        .split('|')
         .map((w) => w.trim())
         .filter(Boolean);
       for (const w of wings) {
-        if (s.includes(w) || w.includes(s)) return true;
-        const wTokens = w.split(/[\s\-\(\)\/]+/).filter((k) => k.length >= 3);
+        if (s === w || s.includes(w) || w.includes(s)) return true;
+        const wTokens = w.split(/[\s,\-\(\)\/]+/).filter((k) => k.length >= 3);
         if (wTokens.length > 0 && wTokens.every((kw) => s.includes(kw))) return true;
       }
       return false;

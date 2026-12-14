@@ -55,7 +55,23 @@ class User extends Authenticatable
         }
 
         if (! empty($this->assigned_wing)) {
-            return array_values(array_filter(array_map('trim', explode(',', $this->assigned_wing))));
+            $rawWing = trim($this->assigned_wing);
+            $parts = array_values(array_filter(array_map('trim', explode(',', $rawWing))));
+            $hasLocationSuffix = false;
+            foreach ($parts as $part) {
+                $pLower = strtolower($part);
+                if (
+                    in_array($pLower, ['sikar', 'jaipur', 'rajasthan', 'india'], true)
+                    || str_starts_with($pLower, 'sikar ')
+                    || str_starts_with($pLower, 'sikar-')
+                    || str_starts_with($pLower, 'jaipur ')
+                ) {
+                    $hasLocationSuffix = true;
+                    break;
+                }
+            }
+
+            return $hasLocationSuffix ? [$rawWing] : $parts;
         }
 
         // Auto-detect based on member name or email
