@@ -329,6 +329,7 @@ Route::middleware('auth')->prefix('api/chat/admin')->group(function () {
 Route::middleware('auth')->prefix('api/map-rank')->group(function () {
     Route::get('/campaigns', [MapRankController::class, 'index']);
     Route::post('/campaigns', [MapRankController::class, 'store']);
+    Route::match(['put', 'patch'], '/campaigns/{uuid}', [MapRankController::class, 'update']);
     Route::delete('/campaigns/{uuid}', [MapRankController::class, 'destroy']);
     Route::post('/campaigns/{uuid}/scan', [MapRankController::class, 'scan'])->middleware('throttle:20,1');
     Route::get('/campaigns/{uuid}/scans', [MapRankController::class, 'scans']);

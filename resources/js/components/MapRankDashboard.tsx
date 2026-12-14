@@ -31,6 +31,7 @@ import {
   Lightbulb,
   Download,
   Sparkles,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { Location, MapRankCampaign, MapRankScan, MapRankGridPoint } from '../types';
 
@@ -320,9 +321,25 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
   const [copiedToolkitKey, setCopiedToolkitKey] = useState<string | null>(null);
   const [mapMode, setMapMode] = useState<'street' | 'matrix'>('street');
   const [mapZoomOffset, setMapZoomOffset] = useState(0);
+  const [mapPanOffset, setMapPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPanningMap, setIsPanningMap] = useState(false);
+  const [panDragStart, setPanDragStart] = useState<{ x: number; y: number; origX: number; origY: number } | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'pin' | 'leaders'>('pin');
   const [confirmDeleteUuid, setConfirmDeleteUuid] = useState<string | null>(null);
   const [copiedCoords, setCopiedCoords] = useState(false);
+
+  // Edit Keyword Position & Grid Modal State
+  const [editingCampaign, setEditingCampaign] = useState<MapRankCampaign | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editMapsUrlInput, setEditMapsUrlInput] = useState('');
+  const [editForm, setEditForm] = useState({
+    keyword: '',
+    center_lat: '',
+    center_lng: '',
+    grid_size: 3,
+    radius_km: 5,
+  });
 
   // Add Keywords Modal State
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -1259,12 +1276,85 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     setConfirmDeleteUuid(null);
     setErrorMsg(null);
     setMapZoomOffset(0);
+    setMapPanOffset({ x: 0, y: 0 });
     if (campaign.scans && campaign.scans.length > 0) {
       const preferredScan = campaign.scans.find(s => s.status === 'completed') || campaign.scans[0];
       await loadScanDetails(preferredScan.uuid);
     } else {
       setActiveScan(null);
       setSelectedPoint(null);
+    }
+  };
+
+  const openEditCampaignModal = (campaign: MapRankCampaign) => {
+    setEditingCampaign(campaign);
+    setEditError(null);
+    setEditMapsUrlInput('');
+    setEditForm({
+      keyword: campaign.keyword,
+      center_lat: String(campaign.center_lat),
+      center_lng: String(campaign.center_lng),
+      grid_size: campaign.grid_size,
+      radius_km: campaign.radius_km,
+    });
+  };
+
+  const handleParseEditMapsUrl = (value: string) => {
+    setEditMapsUrlInput(value);
+    const atMatch = value.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+    const plainMatch = value.match(/^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/);
+    const match = atMatch || plainMatch;
+    if (match) {
+      setEditForm(prev => ({
+        ...prev,
+        center_lat: match[1],
+        center_lng: match[2],
+      }));
+    }
+  };
+
+  const handleUpdateCampaign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCampaign || savingEdit) return;
+
+    const lat = parseFloat(editForm.center_lat);
+    const lng = parseFloat(editForm.center_lng);
+    if (Number.isNaN(lat) || Number.isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      setEditError('Please enter valid Latitude (-90 to 90) and Longitude (-180 to 180).');
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await fetch(`/api/map-rank/campaigns/${editingCampaign.uuid}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          keyword: editForm.keyword.trim() || editingCampaign.keyword,
+          center_lat: lat,
+          center_lng: lng,
+          grid_size: Number(editForm.grid_size),
+          radius_km: Number(editForm.radius_km),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.campaign) {
+        setCampaigns(prev => prev.map(c => (c.uuid === data.campaign.uuid ? data.campaign : c)));
+        setEditingCampaign(null);
+        setMapPanOffset({ x: 0, y: 0 });
+        setStatusBanner('Keyword position & grid updated. Run a new scan to refresh grid pins.');
+        setTimeout(() => setStatusBanner(null), 5000);
+      } else {
+        setEditError(data.error || data.message || 'Could not update keyword position.');
+      }
+    } catch {
+      setEditError('Network error while updating keyword position.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -1646,8 +1736,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     const baseZoom = computeAutoZoom(pts, selectedCampaign.center_lat, selectedCampaign.radius_km);
     const zoom = Math.min(17, Math.max(8, baseZoom + mapZoomOffset));
 
-    const centerX = lngToPixelX(selectedCampaign.center_lng, zoom);
-    const centerY = latToPixelY(selectedCampaign.center_lat, zoom);
+    const centerX = lngToPixelX(selectedCampaign.center_lng, zoom) - mapPanOffset.x;
+    const centerY = latToPixelY(selectedCampaign.center_lat, zoom) - mapPanOffset.y;
     const centerTileX = Math.floor(centerX / TILE_SIZE);
     const centerTileY = Math.floor(centerY / TILE_SIZE);
     const maxTileIndex = Math.pow(2, zoom) - 1;
@@ -1670,7 +1760,7 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
     }
 
     return { zoom, centerX, centerY, tiles };
-  }, [selectedCampaign, activeScan, mapZoomOffset]);
+  }, [selectedCampaign, activeScan, mapZoomOffset, mapPanOffset]);
 
   const centerCoordIndex = activeScan ? Math.floor(activeScan.grid_size / 2) : -1;
 
@@ -1847,6 +1937,16 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                             title="Run Scan"
                           >
                             {isScanningThis ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditCampaignModal(c)}
+                            className={`p-1 rounded cursor-pointer ${
+                              active ? 'text-slate-300 hover:text-indigo-300' : 'text-slate-500 hover:text-indigo-600'
+                            }`}
+                            title="Edit Position & Grid"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
@@ -3665,7 +3765,36 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                   </button>
                 </div>
               ) : mapMode === 'street' && streetMapData ? (
-                <div className="relative h-[450px] w-full rounded-xl border border-slate-200 overflow-hidden bg-slate-100 select-none">
+                <div
+                  className={`relative h-[450px] w-full rounded-xl border border-slate-200 overflow-hidden bg-slate-100 select-none ${
+                    isPanningMap ? 'cursor-grabbing' : 'cursor-grab'
+                  }`}
+                  onPointerDown={e => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    setIsPanningMap(true);
+                    setPanDragStart({
+                      x: e.clientX,
+                      y: e.clientY,
+                      origX: mapPanOffset.x,
+                      origY: mapPanOffset.y,
+                    });
+                  }}
+                  onPointerMove={e => {
+                    if (!isPanningMap || !panDragStart) return;
+                    setMapPanOffset({
+                      x: panDragStart.origX + (e.clientX - panDragStart.x),
+                      y: panDragStart.origY + (e.clientY - panDragStart.y),
+                    });
+                  }}
+                  onPointerUp={() => {
+                    setIsPanningMap(false);
+                    setPanDragStart(null);
+                  }}
+                  onPointerLeave={() => {
+                    setIsPanningMap(false);
+                    setPanDragStart(null);
+                  }}
+                >
                   <div className="absolute inset-0 pointer-events-none">
                     {streetMapData.tiles.map(t => (
                       <img
@@ -3705,11 +3834,22 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMapZoomOffset(0)}
-                      className="p-1.5 hover:bg-slate-100 text-slate-800 cursor-pointer"
-                      title="Reset Zoom"
+                      onClick={() => {
+                        setMapZoomOffset(0);
+                        setMapPanOffset({ x: 0, y: 0 });
+                      }}
+                      className="p-1.5 hover:bg-slate-100 text-slate-800 border-b border-slate-100 cursor-pointer"
+                      title="Reset View (Zoom & Center)"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditCampaignModal(selectedCampaign)}
+                      className="p-1.5 hover:bg-indigo-50 text-indigo-700 cursor-pointer"
+                      title="Edit Keyword Position & Grid"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
@@ -3732,8 +3872,8 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     return (
                       <motion.button
                         key={pt.id}
-                        initial={{ opacity: 0, scale: 0.7 }}
-                        animate={{ opacity: 1, scale: isSelectedPt ? 1.2 : 1 }}
+                        initial={{ opacity: 0, scale: 0.7, x: '-50%', y: '-50%' }}
+                        animate={{ opacity: 1, scale: isSelectedPt ? 1.2 : 1, x: '-50%', y: '-50%' }}
                         transition={{ delay: idx * 0.015, duration: 0.18 }}
                         type="button"
                         onClick={() => {
@@ -3743,7 +3883,6 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                         style={{
                           left: `calc(50% + ${offsetX}px)`,
                           top: `calc(50% + ${offsetY}px)`,
-                          transform: 'translate(-50%, -50%)',
                         }}
                         className={`absolute rounded-full border-2 font-bold tabular-nums flex items-center justify-center shadow-md cursor-pointer ${pinSize} ${getRankBadgeStyle(
                           pt.rank
@@ -4258,6 +4397,160 @@ export const MapRankDashboard: React.FC<MapRankDashboardProps> = ({ activeLocati
                     className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {creating ? 'Adding...' : 'Add Keywords'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+
+        {editingCampaign && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setEditingCampaign(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 10 }}
+              className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-5 sm:p-6 shadow-xl space-y-4 max-h-[92vh] overflow-y-auto"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-indigo-600" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Edit Keyword Position & Grid — {editingCampaign.business_name}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingCampaign(null)}
+                  className="text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {editError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleUpdateCampaign} className="space-y-3.5 text-xs">
+                <div>
+                  <label className="font-semibold text-slate-800 block mb-1">Keyword *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.keyword}
+                    onChange={e => setEditForm(prev => ({ ...prev, keyword: e.target.value }))}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-semibold text-slate-800 block mb-1">Paste Google Maps URL or "lat, lng" (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="https://www.google.com/maps/@27.6094,75.1398,15z"
+                    value={editMapsUrlInput}
+                    onChange={e => handleParseEditMapsUrl(e.target.value)}
+                    className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
+                    <label className="font-semibold text-slate-800">Center GPS Coordinates *</label>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {CITY_PRESETS.map(city => (
+                        <button
+                          key={city.label}
+                          type="button"
+                          onClick={() =>
+                            setEditForm(prev => ({
+                              ...prev,
+                              center_lat: String(city.lat),
+                              center_lng: String(city.lng),
+                            }))
+                          }
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 text-xs font-medium cursor-pointer"
+                        >
+                          {city.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <input
+                      type="number"
+                      step="any"
+                      required
+                      placeholder="Latitude"
+                      value={editForm.center_lat}
+                      onChange={e => setEditForm(prev => ({ ...prev, center_lat: e.target.value }))}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-mono text-slate-900"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      required
+                      placeholder="Longitude"
+                      value={editForm.center_lng}
+                      onChange={e => setEditForm(prev => ({ ...prev, center_lng: e.target.value }))}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-mono text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold text-slate-800 block mb-1">Grid Size</label>
+                    <select
+                      value={editForm.grid_size}
+                      onChange={e => setEditForm(prev => ({ ...prev, grid_size: Number(e.target.value) }))}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-medium text-slate-900"
+                    >
+                      <option value={3}>3×3 (9 Pins)</option>
+                      <option value={5}>5×5 (25 Pins)</option>
+                      <option value={7}>7×7 (49 Pins)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-800 block mb-1">Radius (km)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="50"
+                      required
+                      value={editForm.radius_km}
+                      onChange={e => setEditForm(prev => ({ ...prev, radius_km: Number(e.target.value) }))}
+                      className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg font-medium text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setEditingCampaign(null)}
+                    className="h-9 px-4 rounded-lg text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingEdit ? 'Saving...' : 'Save Position & Grid'}
                   </button>
                 </div>
               </form>

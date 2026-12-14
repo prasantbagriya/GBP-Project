@@ -68,6 +68,7 @@ export interface ProfileTargetConfig {
   verifiedReviews: number[]; // 7 elements
   isVerified: boolean[]; // 7 elements
   assignedMemberIds?: string[];
+  hasCustomAssignment?: boolean;
   memberAssignments?: {
     [dayIndex: number]: {
       memberId: string;
@@ -370,9 +371,19 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const newMap: { [id: string]: ProfileTargetConfig } = { ...serverTargets, ...savedMap };
 
+    const resolvePermanentIds = (titleOrId: string): string[] => {
+      const permanentMembers = getAssignedStaffMembersForProfile(titleOrId);
+      return permanentMembers
+        .map(pm => {
+          const pmName = pm.name.toLowerCase().trim();
+          const matched = members.find(m => m.name.toLowerCase().trim() === pmName);
+          return matched ? matched.id : pm.id;
+        })
+        .filter(Boolean);
+    };
+
     locs.forEach((loc) => {
-      const permanentMembers = getAssignedStaffMembersForProfile(loc.title || loc.name || loc.id);
-      const permanentIds = permanentMembers.map(m => m.id);
+      const permanentIds = resolvePermanentIds(loc.title || loc.name || loc.id);
       const serverDeliv = serverWeeklyDelivery[loc.id] || [0, 0, 0, 0, 0, 0, 0];
 
       if (!newMap[loc.id]) {
@@ -384,14 +395,15 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           verifiedReviews: [...serverDeliv],
           isVerified: [false, false, false, false, false, false, false],
           assignedMemberIds: permanentIds.length > 0 ? permanentIds : [],
+          hasCustomAssignment: false,
           memberAssignments: {}
         };
       } else {
-        // Automatically ensure permanent assignments are locked in for existing map
+        // Only auto-populate permanent assignments if not explicitly customized by the user
         const existing = newMap[loc.id];
-        const hasLegacy = !existing.assignedMemberIds || existing.assignedMemberIds.length === 0 || 
-          existing.assignedMemberIds.some(id => id === 'm1' || id === 'm2' || id === 'm3');
-        if (hasLegacy && permanentIds.length > 0) {
+        const hasLegacyOrRuntime = !existing.assignedMemberIds || existing.assignedMemberIds.length === 0 ||
+          existing.assignedMemberIds.some(id => id === 'm1' || id === 'm2' || id === 'm3' || id.startsWith('rt_'));
+        if (!existing.hasCustomAssignment && hasLegacyOrRuntime && permanentIds.length > 0) {
           existing.assignedMemberIds = permanentIds;
         }
 
@@ -692,6 +704,32 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     saveTargetConfigs(updated);
   };
 
+  // Reconcile runtime (rt_...) or unmatched member IDs once SQL members finish loading
+  useEffect(() => {
+    if (members.length === 0 || !reportData?.locations) return;
+    setTargetsMap(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const loc of reportData.locations || []) {
+        const conf = next[loc.id];
+        if (!conf || conf.hasCustomAssignment) continue;
+        const hasRtOrEmpty = !conf.assignedMemberIds || conf.assignedMemberIds.length === 0 ||
+          conf.assignedMemberIds.some(id => id.startsWith('rt_') || !members.some(m => m.id === id));
+        if (!hasRtOrEmpty) continue;
+
+        const perm = getAssignedStaffMembersForProfile(loc.title || loc.name || loc.id);
+        const resolved = perm
+          .map(pm => members.find(m => m.name.toLowerCase().trim() === pm.name.toLowerCase().trim())?.id)
+          .filter((id): id is string => Boolean(id));
+        if (resolved.length > 0 && JSON.stringify(resolved) !== JSON.stringify(conf.assignedMemberIds)) {
+          next[loc.id] = { ...conf, assignedMemberIds: resolved };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [members, reportData]);
+
   // Assign staff member to a profile
   const handleAssignMemberToProfile = (profileId: string, memberId: string) => {
     const current = targetsMap[profileId] || {
@@ -707,11 +745,12 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       ...targetsMap,
       [profileId]: {
         ...current,
-        assignedMemberIds: memberId ? [memberId] : []
+        assignedMemberIds: memberId ? [memberId] : [],
+        hasCustomAssignment: true
       }
     };
     saveTargetConfigs(updated);
-    const memberName = members.find(m => m.id === memberId)?.name || 'All Staff';
+    const memberName = members.find(m => m.id === memberId)?.name || 'All Branch Staff';
     showNotice(`Assigned "${memberName}" to profile.`);
   };
 
@@ -932,6 +971,9 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   // Helper to format staff names for a profile
   const getStaffTagForProfile = (profileId: string, idx: number): string => {
     const conf = targetsMap[profileId];
+    if (conf?.hasCustomAssignment && (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0)) {
+      return '@All Branch Staff';
+    }
     if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
       const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
       if (assigned.length > 0) {
@@ -942,9 +984,38 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     return fallbackMember ? `@${fallbackMember.name}` : '@All Branch Staff';
   };
 
+  // Helper to format bracketed staff names e.g. "(Member Name)" respecting custom assignments
+  const getStaffBracketForProfile = (profileId: string, profileTitle: string): string => {
+    const conf = targetsMap[profileId];
+    if (conf?.hasCustomAssignment) {
+      if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
+        return '';
+      }
+      const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
+      if (assigned.length > 0) {
+        return `(${assigned.map(m => m.name).join(', ')})`;
+      }
+      return '';
+    }
+    if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
+      const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
+      if (assigned.length > 0) {
+        return `(${assigned.map(m => m.name).join(', ')})`;
+      }
+    }
+    return getAssignedStaffBracket(profileTitle);
+  };
+
   // Helper to format staff phone numbers with +91 for a profile
   const getStaffPhoneForProfile = (profileId: string, profileTitle: string): string => {
     const conf = targetsMap[profileId];
+    if (conf?.hasCustomAssignment) {
+      if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
+        return '';
+      }
+      const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
+      return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
+    }
     if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
       const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
       const phones = assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean);
@@ -977,7 +1048,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       const conf = targetsMap[p.id];
       const targetForDay = conf?.dailyTargets[activeViewDayIdx] ?? 5;
       const staffTag = getStaffTagForProfile(p.id, idx);
-      const staffBracket = getAssignedStaffBracket(p.title);
+      const staffBracket = getStaffBracketForProfile(p.id, p.title);
       const staffPhone = getStaffPhoneForProfile(p.id, p.title);
 
       lines.push(`📍 ${idx + 1}. *${p.title}*${staffBracket ? ` ${staffBracket}` : ''}`);
@@ -1045,7 +1116,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         : (isToday ? (conf?.verifiedReviews?.[activeViewDayIdx] || effectiveToday) : (conf?.verifiedReviews?.[activeViewDayIdx] ?? 0));
       const diff = deliveredCount - targetForDay;
       const staffTag = getStaffTagForProfile(p.id, idx);
-      const staffBracket = getAssignedStaffBracket(p.title);
+      const staffBracket = getStaffBracketForProfile(p.id, p.title);
       const staffPhone = getStaffPhoneForProfile(p.id, p.title);
 
       lines.push(`📍 ${idx + 1}. *${p.title}*${staffBracket ? ` ${staffBracket}` : ''}`);
@@ -1242,7 +1313,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
               return `
                 <tr>
                   <td>${idx + 1}</td>
-                  <td><strong>${escapeHtml(p.title)}</strong> ${escapeHtml(getAssignedStaffBracket(p.title))}</td>
+                  <td><strong>${escapeHtml(p.title)}</strong> ${escapeHtml(getStaffBracketForProfile(p.id, p.title))}</td>
                   <td>${p.averageRating} ★</td>
                   <td><strong>${weeklyTarget}</strong></td>
                   ${dailyT.map((t, dIdx) => {
@@ -1600,9 +1671,9 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                       <td className="p-3">
                         <div className="font-bold text-slate-800 text-xs sm:text-sm flex items-center gap-1.5 flex-wrap">
                           <span>{p.title}</span>
-                          {getAssignedStaffBracket(p.title) && (
+                          {getStaffBracketForProfile(p.id, p.title) && (
                             <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                              {getAssignedStaffBracket(p.title)}
+                              {getStaffBracketForProfile(p.id, p.title)}
                             </span>
                           )}
                         </div>
@@ -1612,25 +1683,24 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                         {/* Assigned Staff Member Display / Selector */}
                         <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                           <Users className="w-3 h-3 text-slate-400 shrink-0" />
-                          {conf.assignedMemberIds && conf.assignedMemberIds.length > 1 ? (
+                          {conf.assignedMemberIds && conf.assignedMemberIds.length > 1 && (
                             <span className="text-[10px] bg-emerald-100/70 text-emerald-800 border border-emerald-300 px-1.5 py-0.5 rounded font-bold">
-                              {members.filter(m => conf.assignedMemberIds!.includes(m.id)).map(m => m.name).join(' & ')}
+                              {members.filter(m => conf.assignedMemberIds!.includes(m.id)).map(m => m.name).join(' & ') || getStaffBracketForProfile(p.id, p.title).replace(/^\(|\)$/g, '')}
                             </span>
-                          ) : (
-                            <select
-                              value={conf.assignedMemberIds?.[0] || ''}
-                              onChange={(e) => handleAssignMemberToProfile(p.id, e.target.value)}
-                              className="text-[10px] bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 text-slate-700 font-semibold cursor-pointer outline-none max-w-[150px] truncate"
-                              title="Assign staff member to this branch"
-                            >
-                              <option value="">All Branch Staff</option>
-                              {members.map(m => (
-                                <option key={m.id} value={m.id}>
-                                  {m.name} ({m.role || 'Staff'})
-                                </option>
-                              ))}
-                            </select>
                           )}
+                          <select
+                            value={conf.assignedMemberIds?.length === 1 && members.some(m => m.id === conf.assignedMemberIds![0]) ? conf.assignedMemberIds[0] : ''}
+                            onChange={(e) => handleAssignMemberToProfile(p.id, e.target.value)}
+                            className="text-[10px] bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 text-slate-700 font-semibold cursor-pointer outline-none max-w-[160px] truncate"
+                            title="Assign or change staff member for this branch"
+                          >
+                            <option value="">All Branch Staff</option>
+                            {members.map(m => (
+                              <option key={m.id} value={m.id}>
+                                {m.name} ({m.role || 'Staff'})
+                              </option>
+                            ))}
+                          </select>
                           {getStaffPhoneForProfile(p.id, p.title) && (
                             <span className="text-[10px] text-indigo-700 font-semibold bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 flex items-center gap-1">
                               <Phone className="w-2.5 h-2.5 text-indigo-600" />

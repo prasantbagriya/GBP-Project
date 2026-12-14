@@ -160,6 +160,41 @@ class MapRankController extends Controller
     }
 
     /**
+     * Update a rank tracking campaign's position, grid size, or radius.
+     */
+    public function update(Request $request, string $uuid): JsonResponse
+    {
+        $campaign = MapRankCampaign::where('uuid', $uuid)->firstOrFail();
+
+        if ($denied = $this->authorizeCampaign($campaign)) {
+            return $denied;
+        }
+
+        $validated = $request->validate([
+            'business_name' => ['sometimes', 'string', 'max:255'],
+            'keyword' => ['sometimes', 'string', 'max:255'],
+            'center_lat' => ['required', 'numeric', 'between:-90,90'],
+            'center_lng' => ['required', 'numeric', 'between:-180,180'],
+            'grid_size' => ['required', 'integer', 'in:3,5,7'],
+            'radius_km' => ['required', 'numeric', 'min:0.5', 'max:50'],
+        ]);
+
+        $campaign->update([
+            'business_name' => isset($validated['business_name']) ? trim($validated['business_name']) : $campaign->business_name,
+            'keyword' => isset($validated['keyword']) ? trim($validated['keyword']) : $campaign->keyword,
+            'center_lat' => (float) $validated['center_lat'],
+            'center_lng' => (float) $validated['center_lng'],
+            'grid_size' => (int) $validated['grid_size'],
+            'radius_km' => (float) $validated['radius_km'],
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'campaign' => $campaign->fresh(['scans' => fn ($q) => $q->limit(10)]),
+        ]);
+    }
+
+    /**
      * Delete a rank tracking campaign.
      */
     public function destroy(string $uuid): JsonResponse
@@ -168,7 +203,7 @@ class MapRankController extends Controller
 
         /** @var User|null $user */
         $user = Auth::user();
-        if ($user && ! $user->isAdmin() && $campaign->user_id !== $user->id) {
+        if ($user && ! $user->isAdmin() && (int) $campaign->user_id !== (int) $user->id) {
             return response()->json(['error' => 'Unauthorized.'], 403);
         }
 
