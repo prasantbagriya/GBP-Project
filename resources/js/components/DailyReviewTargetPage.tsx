@@ -371,12 +371,23 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const newMap: { [id: string]: ProfileTargetConfig } = { ...serverTargets, ...savedMap };
 
+    const stripBranchSuffix = (s: string) =>
+      s.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    const staffNamesMatch = (a: string, b: string) => {
+      const al = a.toLowerCase().trim();
+      const bl = b.toLowerCase().trim();
+      if (!al || !bl) return false;
+      if (al === bl) return true;
+      const ab = stripBranchSuffix(a);
+      const bb = stripBranchSuffix(b);
+      return Boolean(ab && bb && (ab === bb || al.includes(bb) || bl.includes(ab)));
+    };
+
     const resolvePermanentIds = (titleOrId: string): string[] => {
       const permanentMembers = getAssignedStaffMembersForProfile(titleOrId);
       return permanentMembers
         .map(pm => {
-          const pmName = pm.name.toLowerCase().trim();
-          const matched = members.find(m => m.name.toLowerCase().trim() === pmName);
+          const matched = members.find(m => staffNamesMatch(m.name, pm.name));
           return matched ? matched.id : pm.id;
         })
         .filter(Boolean);
@@ -717,9 +728,19 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           conf.assignedMemberIds.some(id => id.startsWith('rt_') || !members.some(m => m.id === id));
         if (!hasRtOrEmpty) continue;
 
+        const stripSuffix = (s: string) =>
+          s.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
         const perm = getAssignedStaffMembersForProfile(loc.title || loc.name || loc.id);
         const resolved = perm
-          .map(pm => members.find(m => m.name.toLowerCase().trim() === pm.name.toLowerCase().trim())?.id)
+          .map(pm => {
+            const pmBase = stripSuffix(pm.name);
+            const pmLower = pm.name.toLowerCase().trim();
+            return members.find(m => {
+              const mBase = stripSuffix(m.name);
+              const mLower = m.name.toLowerCase().trim();
+              return mLower === pmLower || (mBase && pmBase && (mBase === pmBase || mLower.includes(pmBase) || pmLower.includes(mBase)));
+            })?.id;
+          })
           .filter((id): id is string => Boolean(id));
         if (resolved.length > 0 && JSON.stringify(resolved) !== JSON.stringify(conf.assignedMemberIds)) {
           next[loc.id] = { ...conf, assignedMemberIds: resolved };

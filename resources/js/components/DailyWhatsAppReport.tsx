@@ -36,7 +36,8 @@ import {
   getAssignedStaffPhone, 
   formatPhoneWithPlus91, 
   OFFICIAL_REVIEW_TEAM,
-  registerProfileStaffMetadata 
+  registerProfileStaffMetadata,
+  setRuntimeTeamMembers 
 } from '../utils/reviewTeam';
 
 const STORAGE_KEY_DESELECTED_PROFILES = 'gbp_whatsapp_deselected_profiles';
@@ -118,6 +119,123 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [editingBaselineId, setEditingBaselineId] = useState<string | null>(null);
   const [baselineInput, setBaselineInput] = useState<number>(0);
   const [savingBaseline, setSavingBaseline] = useState(false);
+
+  // Synced team members & per-profile target assignments
+  const [teamMembers, setTeamMembers] = useState<Array<{ id: string; name: string; phone?: string }>>(() => {
+    try {
+      const stored = localStorage.getItem('gbp_global_target_members');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [targetsMap, setTargetsMap] = useState<Record<string, { assignedMemberIds?: string[]; hasCustomAssignment?: boolean }>>({});
+
+  const currentWeekStartStr = useMemo(() => {
+    const now = getBusinessShiftedDate();
+    const day = now.getDay();
+    const diffToMon = day === 0 ? -6 : 1 - day;
+    const monday = new Date(now);
+    monday.setDate(now.getDate() + diffToMon);
+    return formatLocalDate(monday);
+  }, []);
+
+  useEffect(() => {
+    const loadAssignments = async () => {
+      try {
+        const rawLocal = localStorage.getItem(`gbp_review_targets_map_${currentWeekStartStr}`);
+        if (rawLocal) {
+          const parsed = JSON.parse(rawLocal);
+          if (parsed && typeof parsed === 'object') {
+            setTargetsMap(parsed);
+          }
+        }
+      } catch {}
+
+      try {
+        const res = await fetch('/api/team/members', {
+          headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.success && Array.isArray(data.members)) {
+            setRuntimeTeamMembers(data.members);
+            setTeamMembers(
+              data.members
+                .filter((m: any) => m && m.status !== 'inactive' && m.name)
+                .map((m: any) => ({
+                  id: 'u_' + m.id,
+                  name: String(m.name).trim(),
+                  phone: m.phone ? String(m.phone).trim() : undefined,
+                }))
+            );
+          }
+        }
+      } catch {}
+
+      try {
+        const res = await fetch(`/api/gbp/review-targets?week=${currentWeekStartStr}`, {
+          headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.targets && typeof data.targets === 'object') {
+            setTargetsMap(prev => ({ ...data.targets, ...prev }));
+          }
+        }
+      } catch {}
+    };
+
+    loadAssignments();
+    window.addEventListener('gbp_team_updated', loadAssignments);
+    window.addEventListener('storage', loadAssignments);
+    return () => {
+      window.removeEventListener('gbp_team_updated', loadAssignments);
+      window.removeEventListener('storage', loadAssignments);
+    };
+  }, [currentWeekStartStr]);
+
+  const getReportStaffBracket = (loc: ProfileReportItem): string => {
+    const conf = targetsMap[loc.id];
+    if (conf?.hasCustomAssignment) {
+      if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
+        return '';
+      }
+      const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
+      if (assigned.length > 0) {
+        return `(${assigned.map(m => m.name).join(', ')})`;
+      }
+      return '';
+    }
+    if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
+      const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
+      if (assigned.length > 0) {
+        return `(${assigned.map(m => m.name).join(', ')})`;
+      }
+    }
+    return getAssignedStaffBracket(loc.title);
+  };
+
+  const getReportStaffPhone = (loc: ProfileReportItem): string => {
+    const conf = targetsMap[loc.id];
+    if (conf?.hasCustomAssignment) {
+      if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
+        return '';
+      }
+      const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
+      return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
+    }
+    if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
+      const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
+      const phones = assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean);
+      if (phones.length > 0) {
+        return phones.join(', ');
+      }
+    }
+    return getAssignedStaffPhone(loc.title);
+  };
 
   useEffect(() => {
     fetchReportData(true);
@@ -313,13 +431,13 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       // New Reviews Today: 3 
       // Average Rating: 4.6 
       // Yesterday: 420 ➔ Today: 423
-      const staffBracket = getAssignedStaffBracket(p.title);
+      const staffBracket = getReportStaffBracket(p);
       const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
       const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
 
       lines.push(`📍 ${idx + 1}. ${profileTitle}${staffBracket ? ` ${staffBracket}` : ''}`);
       if (includePhone) {
-        const staffPhone = getAssignedStaffPhone(p.title);
+        const staffPhone = getReportStaffPhone(p);
         if (staffPhone) {
           lines.push(`📞 Phone: ${staffPhone}`);
         }
@@ -381,7 +499,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     boldProfileNames,
     selectedStats,
     customNote,
-    selectedDateMode
+    selectedDateMode,
+    targetsMap,
+    teamMembers
   ]);
 
   const handleCopy = () => {
@@ -812,15 +932,15 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                             <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                               <h4 className="font-bold text-slate-800 text-xs sm:text-sm break-words flex items-center gap-1.5 flex-wrap">
                                 <span>{idx + 1}. {loc.title}</span>
-                                {getAssignedStaffBracket(loc.title) && (
+                                {getReportStaffBracket(loc) && (
                                   <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                                    {getAssignedStaffBracket(loc.title)}
+                                    {getReportStaffBracket(loc)}
                                   </span>
                                 )}
-                                {getAssignedStaffPhone(loc.title) && (
+                                {getReportStaffPhone(loc) && (
                                   <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 flex items-center gap-1">
                                     <Phone className="w-2.5 h-2.5" />
-                                    {getAssignedStaffPhone(loc.title)}
+                                    {getReportStaffPhone(loc)}
                                   </span>
                                 )}
                               </h4>
