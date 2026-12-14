@@ -28,10 +28,16 @@ const runtimeProfileStaffMap = new Map<string, ReviewTeamMember[]>();
 export function setRuntimeTeamMembers(apiMembers: any[]): void {
   if (!Array.isArray(apiMembers)) return;
   runtimeTeamMembers = apiMembers
-    .filter((m) => m && m.status !== 'inactive' && m.name)
+    .filter((m) => m && m.status !== 'inactive' && m.role !== 'admin' && m.name)
     .map((m) => {
       const cleanName = String(m.name).trim();
-      const wing = String(m.assigned_wing || m.wingName || '').trim();
+      const rawWings: string[] = Array.isArray(m.assigned_wings) && m.assigned_wings.length > 0
+        ? m.assigned_wings.map((w: any) => String(w).trim()).filter(Boolean)
+        : String(m.assigned_wing || m.wingName || '')
+            .split(',')
+            .map((w) => w.trim())
+            .filter(Boolean);
+      const wing = rawWings.filter((w) => w !== '*' && w.toLowerCase() !== 'all').join(', ');
       const keywords = wing
         ? wing
             .toLowerCase()
@@ -47,7 +53,7 @@ export function setRuntimeTeamMembers(apiMembers: any[]): void {
         wingKeywords: keywords,
         phone,
         cleanPhone: phone.replace(/[^0-9]/g, ''),
-        role: m.role === 'admin' ? 'Admin' : 'Team Member',
+        role: 'Team Member',
       };
     });
 }
@@ -90,6 +96,27 @@ export function getAssignedStaffMembersForProfile(titleOrId: string = ''): Revie
   const s = (titleOrId || '').toLowerCase().trim();
   if (!s) return [];
 
+  // Prefer live Team Management assignments when available
+  if (runtimeTeamMembers.length > 0) {
+    const dynamicMatches = runtimeTeamMembers.filter((m) => {
+      if (!m.wingName) return false;
+      const wings = m.wingName
+        .toLowerCase()
+        .split(',')
+        .map((w) => w.trim())
+        .filter(Boolean);
+      for (const w of wings) {
+        if (s.includes(w) || w.includes(s)) return true;
+        const wTokens = w.split(/[\s\-\(\)\/]+/).filter((k) => k.length >= 3);
+        if (wTokens.length > 0 && wTokens.every((kw) => s.includes(kw))) return true;
+      }
+      return false;
+    });
+    if (dynamicMatches.length > 0) {
+      return dynamicMatches;
+    }
+  }
+
   const exact = runtimeProfileStaffMap.get(s);
   if (exact && exact.length > 0) {
     return exact;
@@ -101,12 +128,7 @@ export function getAssignedStaffMembersForProfile(titleOrId: string = ''): Revie
     }
   }
 
-  return runtimeTeamMembers.filter((m) => {
-    const wingLower = m.wingName.toLowerCase();
-    if (!wingLower) return false;
-    if (s.includes(wingLower) || wingLower.includes(s)) return true;
-    return m.wingKeywords.length > 0 && m.wingKeywords.every((kw) => s.includes(kw));
-  });
+  return [];
 }
 
 /**

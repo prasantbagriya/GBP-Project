@@ -209,12 +209,6 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       }
       return '';
     }
-    if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
-      const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
-      if (assigned.length > 0) {
-        return `(${assigned.map(m => m.name).join(', ')})`;
-      }
-    }
     return getAssignedStaffBracket(loc.title);
   };
 
@@ -226,13 +220,6 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       }
       const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
       return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
-    }
-    if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
-      const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
-      const phones = assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean);
-      if (phones.length > 0) {
-        return phones.join(', ');
-      }
     }
     return getAssignedStaffPhone(loc.title);
   };

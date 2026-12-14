@@ -865,10 +865,53 @@ class GoogleBusinessController extends Controller
     }
 
     /**
+     * Resolve active non-admin team members assigned to a wing/profile from the database.
+     *
+     * @return array<int, User>
+     */
+    protected static function getAssignedDbUsersForTitle(string $title): array
+    {
+        if (trim($title) === '') {
+            return [];
+        }
+
+        try {
+            static $cachedMembers = null;
+            if ($cachedMembers === null) {
+                $cachedMembers = User::query()
+                    ->where(function ($q) {
+                        $q->whereNull('role')->orWhere('role', '!=', 'admin');
+                    })
+                    ->where(function ($q) {
+                        $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+                    })
+                    ->orderBy('id')
+                    ->get();
+            }
+
+            $matched = [];
+            foreach ($cachedMembers as $member) {
+                if ($member->canAccessLocation($title)) {
+                    $matched[] = $member;
+                }
+            }
+
+            return $matched;
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
      * Get permanent assigned staff members for a wing/profile
      */
     public static function getPermanentAssignedStaff(string $title): array
     {
+        $dbUsers = self::getAssignedDbUsersForTitle($title);
+        if (! empty($dbUsers)) {
+            return array_values(array_filter(array_map(fn (User $u) => trim((string) $u->name), $dbUsers)));
+        }
+
         $lower = strtolower($title);
         if (str_contains($lower, 'prime')) {
             return ['Rahul Ji Mishra', 'Rahul ji Reviews'];
@@ -925,6 +968,31 @@ class GoogleBusinessController extends Controller
      */
     public static function getPermanentStaffPhone(string $title): string
     {
+        $dbUsers = self::getAssignedDbUsersForTitle($title);
+        if (! empty($dbUsers)) {
+            $phones = [];
+            foreach ($dbUsers as $u) {
+                $rawPhone = trim((string) ($u->phone ?? ''));
+                if ($rawPhone === '') {
+                    continue;
+                }
+                $digits = preg_replace('/\D+/', '', $rawPhone);
+                if (strlen($digits) === 12 && str_starts_with($digits, '91')) {
+                    $digits = substr($digits, 2);
+                } elseif (strlen($digits) === 11 && str_starts_with($digits, '0')) {
+                    $digits = substr($digits, 1);
+                }
+                if (strlen($digits) === 10) {
+                    $phones[] = '+91 '.substr($digits, 0, 5).' '.substr($digits, 5);
+                } else {
+                    $phones[] = str_starts_with($rawPhone, '+') ? $rawPhone : '+91 '.$rawPhone;
+                }
+            }
+            if (! empty($phones)) {
+                return implode(', ', array_unique($phones));
+            }
+        }
+
         $lower = strtolower($title);
         if (str_contains($lower, 'prime')) {
             return '+91 63769 13003, +91 92516 34059';
