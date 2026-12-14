@@ -115,30 +115,52 @@ class FirebaseNotificationService
             ->get();
 
         foreach ($tokens as $device) {
-            $payload = [
-                'message' => [
-                    'token' => $device->token,
+            $message = [
+                'token' => $device->token,
+                'notification' => [
+                    'title' => $title,
+                    'body' => $body,
+                ],
+                'data' => $stringData,
+            ];
+
+            if ($device->platform === 'web') {
+                $message['webpush'] = [
+                    'headers' => [
+                        'Urgency' => 'high',
+                        'TTL' => '86400',
+                    ],
                     'notification' => [
                         'title' => $title,
                         'body' => $body,
+                        'icon' => url('/icons/icon-192.png'),
+                        'badge' => url('/icons/icon-192.png'),
+                        'tag' => 'gbp-daily-report',
+                        'renotify' => true,
+                        'requireInteraction' => true,
                     ],
-                    'data' => $stringData,
-                    'android' => [
-                        'priority' => 'HIGH',
-                        'notification' => [
-                            'channel_id' => 'daily_gbp_report',
+                    'fcm_options' => [
+                        'link' => url('/?tab=whatsapp-report'),
+                    ],
+                ];
+            } else {
+                $message['android'] = [
+                    'priority' => 'HIGH',
+                    'notification' => [
+                        'channel_id' => 'daily_gbp_report',
+                        'sound' => 'default',
+                    ],
+                ];
+                $message['apns'] = [
+                    'payload' => [
+                        'aps' => [
                             'sound' => 'default',
                         ],
                     ],
-                    'apns' => [
-                        'payload' => [
-                            'aps' => [
-                                'sound' => 'default',
-                            ],
-                        ],
-                    ],
-                ],
-            ];
+                ];
+            }
+
+            $payload = ['message' => $message];
 
             try {
                 $response = Http::timeout(15)
