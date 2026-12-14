@@ -52,7 +52,7 @@ class MapRankScannerService
     }
 
     /**
-     * Check whether Python Playwright + Chromium can run directly on this host.
+     * Check whether Python scanner (Playwright or built-in HTTP Google Maps mode) can run directly on this host.
      */
     public function canRunLocally(): bool
     {
@@ -64,7 +64,7 @@ class MapRankScannerService
         $check = Process::timeout(8)->run([
             $pythonBin,
             '-c',
-            'import os, glob; from playwright.sync_api import sync_playwright; paths = glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium*/chrome*/chrome*")); print("OK" if paths else "MISSING")',
+            'import json, urllib.request; print("OK")',
         ]);
 
         return $check->successful() && str_contains($check->output(), 'OK');
@@ -107,7 +107,8 @@ class MapRankScannerService
         File::put($inputFile, json_encode($payload, JSON_UNESCAPED_UNICODE));
 
         try {
-            $pythonBin = config('services.map_rank.python_bin') ?: env('MAP_RANK_PYTHON_BIN', 'python');
+            $defaultPython = PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3';
+            $pythonBin = config('services.map_rank.python_bin') ?: env('MAP_RANK_PYTHON_BIN', $defaultPython);
             $scriptPath = base_path('scripts/map_rank_scanner.py');
 
             $result = Process::timeout(300)->run([
