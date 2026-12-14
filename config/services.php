@@ -64,4 +64,10 @@ return [
         'python_bin' => env('MAP_RANK_PYTHON_BIN', 'python'),
     ],
 
+    'firebase' => [
+        'project_id' => env('FIREBASE_PROJECT_ID'),
+        'credentials' => env('FIREBASE_CREDENTIALS', storage_path('app/firebase-credentials.json')),
+        'topic' => env('FIREBASE_REPORT_TOPIC', 'daily_gbp_report'),
+    ],
+
 ];

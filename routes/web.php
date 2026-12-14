@@ -7,6 +7,7 @@ use App\Http\Controllers\ChatWidgetController;
 use App\Http\Controllers\FacebookPageController;
 use App\Http\Controllers\GoogleBusinessController;
 use App\Http\Controllers\MapRankController;
+use App\Http\Controllers\MobilePushController;
 use App\Http\Controllers\TeamController;
 use App\Models\ChatWidget;
 use App\Models\User;
@@ -339,4 +340,13 @@ Route::middleware('auth')->prefix('api/map-rank')->group(function () {
     Route::post('/keyword-reply-drafts', [MapRankController::class, 'keywordReplyDrafts'])->middleware('throttle:20,1');
     Route::match(['get', 'post'], '/gbp-description', [MapRankController::class, 'gbpDescription']);
     Route::get('/all-profiles-summary', [MapRankController::class, 'allProfilesSummary']);
+});
+
+// ==========================================
+// Mobile App Firebase Push Notification Routes (Protected by Auth)
+// ==========================================
+Route::middleware('auth')->prefix('api/mobile')->group(function () {
+    Route::post('/fcm-token', [MobilePushController::class, 'registerToken']);
+    Route::delete('/fcm-token', [MobilePushController::class, 'removeToken']);
+    Route::post('/fcm-send-report', [MobilePushController::class, 'sendDailyReportNow']);
 });

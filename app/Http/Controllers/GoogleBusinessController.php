@@ -6463,6 +6463,12 @@ class GoogleBusinessController extends Controller
                 }
             }
             if ($hasAnyGrowthOrReviews) {
+                foreach ($archived['locations'] as &$aloc) {
+                    $aloc['assignedStaff'] = self::getPermanentAssignedStaff($aloc['title'] ?? '');
+                    $aloc['assignedStaffBracket'] = self::getPermanentStaffBracket($aloc['title'] ?? '');
+                    $aloc['assignedStaffPhone'] = self::getPermanentStaffPhone($aloc['title'] ?? '');
+                }
+                unset($aloc);
                 $archived['cached'] = true;
                 $archived['isHistorical'] = true;
                 $archived['isToday'] = false;

@@ -40,3 +40,14 @@ Schedule::command('gbp:backup --retention=7')->daily()->at('03:00')->name('daily
 
 // Auto-reply to new incoming reviews every 15 minutes for profiles with auto-reply enabled
 Schedule::command('gbp:auto-reply')->everyFifteenMinutes()->name('gbp-auto-reply-reviews');
+
+// Send Firebase push notifications with the English daily GBP report & group-share reminder at 12:00 PM and 5:00 PM IST
+Schedule::command('gbp:send-daily-report-notification --slot=midday')
+    ->dailyAt('12:00')
+    ->timezone('Asia/Kolkata')
+    ->name('fcm-daily-report-12pm');
+
+Schedule::command('gbp:send-daily-report-notification --slot=evening')
+    ->dailyAt('17:00')
+    ->timezone('Asia/Kolkata')
+    ->name('fcm-daily-report-5pm');
