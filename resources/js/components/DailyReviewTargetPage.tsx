@@ -989,6 +989,9 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     };
   }, [activeProfiles, targetsMap, activeViewDayIdx, currentDayIndex, weekOffset]);
 
+  const cleanStaffDisplayName = (name: string): string =>
+    name.replace(/\s*\([^)]*\)\s*$/, '').trim() || name;
+
   // Helper to format staff names for a profile
   const getStaffTagForProfile = (profileId: string, idx: number): string => {
     const conf = targetsMap[profileId];
@@ -998,11 +1001,11 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
       const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
       if (assigned.length > 0) {
-        return assigned.map(m => `@${m.name}`).join(', ');
+        return assigned.map(m => `@${cleanStaffDisplayName(m.name)}`).join(', ');
       }
     }
     const fallbackMember = members[idx % Math.max(1, members.length)];
-    return fallbackMember ? `@${fallbackMember.name}` : '@All Branch Staff';
+    return fallbackMember ? `@${cleanStaffDisplayName(fallbackMember.name)}` : '@All Branch Staff';
   };
 
   // Helper to format bracketed staff names e.g. "(Member Name)" respecting custom assignments
@@ -1014,14 +1017,14 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       }
       const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
       if (assigned.length > 0) {
-        return `(${assigned.map(m => m.name).join(', ')})`;
+        return `(${assigned.map(m => cleanStaffDisplayName(m.name)).join(', ')})`;
       }
       return '';
     }
     if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
       const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
       if (assigned.length > 0) {
-        return `(${assigned.map(m => m.name).join(', ')})`;
+        return `(${assigned.map(m => cleanStaffDisplayName(m.name)).join(', ')})`;
       }
     }
     return getAssignedStaffBracket(profileTitle);

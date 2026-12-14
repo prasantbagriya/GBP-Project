@@ -909,7 +909,12 @@ class GoogleBusinessController extends Controller
     {
         $dbUsers = self::getAssignedDbUsersForTitle($title);
         if (! empty($dbUsers)) {
-            return array_values(array_filter(array_map(fn (User $u) => trim((string) $u->name), $dbUsers)));
+            return array_values(array_filter(array_map(function (User $u): string {
+                $name = trim((string) $u->name);
+                $stripped = trim((string) preg_replace('/\s*\([^)]*\)\s*$/', '', $name));
+
+                return $stripped !== '' ? $stripped : $name;
+            }, $dbUsers)));
         }
 
         $lower = strtolower($title);

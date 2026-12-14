@@ -50,6 +50,7 @@ export function setRuntimeTeamMembers(apiMembers: any[]): void {
     .filter((m) => m && m.status !== 'inactive' && m.role !== 'admin' && m.name)
     .map((m) => {
       const cleanName = String(m.name).trim();
+      const displayName = cleanName.replace(/\s*\([^)]*\)\s*$/, '').trim() || cleanName;
       const rawWings: string[] = Array.isArray(m.assigned_wings) && m.assigned_wings.length > 0
         ? m.assigned_wings.map((w: any) => String(w).trim()).filter(Boolean)
         : splitAssignedWings(String(m.assigned_wing || m.wingName || ''));
@@ -63,8 +64,8 @@ export function setRuntimeTeamMembers(apiMembers: any[]): void {
       const phone = String(m.phone || '').trim();
       return {
         id: String(m.id ?? cleanName),
-        name: cleanName,
-        displayName: cleanName,
+        name: displayName,
+        displayName,
         wingName: wing,
         wingKeywords: keywords,
         phone,

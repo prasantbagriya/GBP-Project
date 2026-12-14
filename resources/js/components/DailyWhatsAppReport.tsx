@@ -205,7 +205,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       }
       const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
       if (assigned.length > 0) {
-        return `(${assigned.map(m => m.name).join(', ')})`;
+        return `(${assigned.map(m => m.name.replace(/\s*\([^)]*\)\s*$/, '').trim() || m.name).join(', ')})`;
       }
       return '';
     }
