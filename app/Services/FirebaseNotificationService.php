@@ -125,26 +125,12 @@ class FirebaseNotificationService
             ];
 
             if ($device->platform === 'web') {
-                $webpush = [
+                $message['webpush'] = [
                     'headers' => [
                         'Urgency' => 'high',
                         'TTL' => '86400',
                     ],
-                    'notification' => [
-                        'title' => $title,
-                        'body' => $body,
-                        'icon' => '/icons/icon-192.png',
-                        'badge' => '/icons/icon-192.png',
-                        'tag' => 'gbp-daily-report',
-                        'renotify' => true,
-                        'requireInteraction' => true,
-                    ],
                 ];
-                $appUrl = rtrim((string) config('app.url', ''), '/');
-                if (str_starts_with($appUrl, 'https://')) {
-                    $webpush['fcm_options'] = ['link' => $appUrl.'/?tab=whatsapp-report'];
-                }
-                $message['webpush'] = $webpush;
             } else {
                 $message['android'] = [
                     'priority' => 'HIGH',
