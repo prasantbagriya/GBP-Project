@@ -1394,11 +1394,11 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
         <div class="header">
           <div>
-            <h1 class="title">Google Business Profiles — Weekly Target & Achievement Report</h1>
-            <div class="sub">Week Period: ${escapeHtml(weekInfo.formattedRange)} | Total Profiles: ${activeProfiles.length}</div>
+            <h1 class="title">Google Business Profiles — Daily Review Target & Delivery Report</h1>
+            <div class="sub">Day: ${escapeHtml(DAY_NAMES[activeViewDayIdx].en)} (${escapeHtml(getDayDate(activeViewDayIdx).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }))}) | Week: ${escapeHtml(weekInfo.formattedRange)} | Total Profiles: ${activeProfiles.length}</div>
           </div>
           <div style="text-align: right; font-weight: bold; color: #2563eb;">
-            CONSOLIDATED WEEKLY REPORT
+            DAILY TARGET &amp; DELIVERY REPORT
           </div>
         </div>
 
@@ -1425,9 +1425,10 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           <thead>
             <tr>
               <th>#</th>
-              <th>Branch / Profile Title</th>
+              <th>Branch / Profile &amp; Assigned Staff</th>
               <th>Rating</th>
-              <th>Week Goal</th>
+              <th>Daily Target (${escapeHtml(DAY_NAMES[activeViewDayIdx].short)})</th>
+              <th>Delivered (${escapeHtml(DAY_NAMES[activeViewDayIdx].short)})</th>
               <th>Mon</th>
               <th>Tue</th>
               <th>Wed</th>
@@ -1435,8 +1436,8 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
               <th>Fri</th>
               <th>Sat</th>
               <th>Sun</th>
-              <th style="text-align: right;">Total Delivered</th>
-              <th style="text-align: right;">Status</th>
+              <th style="text-align: right;">Week Delivered</th>
+              <th style="text-align: right;">Daily Status</th>
             </tr>
           </thead>
           <tbody>
@@ -1445,24 +1446,35 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
               const dailyT = conf?.dailyTargets || [5,5,5,5,5,5,5];
               const verified = conf?.verifiedReviews || [0,0,0,0,0,0,0];
               const isVer = conf?.isVerified || [false,false,false,false,false,false,false];
+              const isToday = activeViewDayIdx === currentDayIndex && weekOffset === 0;
+              const effectiveToday = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
+              const dayTarget = dailyT[activeViewDayIdx] ?? 5;
+              const dayDelivered = isVer[activeViewDayIdx]
+                ? (verified[activeViewDayIdx] ?? 0)
+                : (isToday ? (verified[activeViewDayIdx] || effectiveToday) : (verified[activeViewDayIdx] ?? 0));
+              const dayDiff = dayDelivered - dayTarget;
               const totalDeliv = verified.reduce((a, b) => a + b, 0);
-              const weeklyTarget = conf?.weeklyTarget || 35;
-              const diff = totalDeliv - weeklyTarget;
+              const staffBracket = getStaffBracketForProfile(p.id, p.title);
+              const staffPhone = getStaffPhoneForProfile(p.id, p.title);
 
               return `
                 <tr>
                   <td>${idx + 1}</td>
-                  <td><strong>${escapeHtml(p.title)}</strong> ${escapeHtml(getStaffBracketForProfile(p.id, p.title))}</td>
+                  <td>
+                    <div><strong>${escapeHtml(p.title)}</strong> ${escapeHtml(staffBracket)}</div>
+                    ${staffPhone ? `<div style="color:#4338ca;font-size:9px;margin-top:2px;">📞 ${escapeHtml(staffPhone)}</div>` : ''}
+                  </td>
                   <td>${p.averageRating} ★</td>
-                  <td><strong>${weeklyTarget}</strong></td>
+                  <td><strong>${dayTarget}</strong></td>
+                  <td><strong>${dayDelivered}</strong></td>
                   ${dailyT.map((t, dIdx) => {
-                    const v = isVer[dIdx] ? verified[dIdx] : (dIdx === currentDayIndex ? p.todayNewReviews : '—');
+                    const v = isVer[dIdx] ? verified[dIdx] : (dIdx === currentDayIndex && weekOffset === 0 ? (verified[dIdx] || effectiveToday) : '—');
                     return `<td><span style="color:#64748b;">${t}</span> ➔ <strong>${v}</strong></td>`;
                   }).join('')}
                   <td style="text-align: right; font-weight: bold;">${totalDeliv}</td>
                   <td style="text-align: right;">
-                    <span class="badge ${diff >= 0 ? 'badge-hit' : 'badge-short'}">
-                      ${diff >= 0 ? `+${diff} Achieved` : `${diff} Short`}
+                    <span class="badge ${dayDiff >= 0 ? 'badge-hit' : 'badge-short'}">
+                      ${dayDiff >= 0 ? (dayDiff > 0 ? `+${dayDiff} Exceeded` : 'Target Met') : `${Math.abs(dayDiff)} Short`}
                     </span>
                   </td>
                 </tr>
