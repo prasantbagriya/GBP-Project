@@ -7762,6 +7762,40 @@ class GoogleBusinessController extends Controller
                 }
                 $rangeNew += $cNew;
                 $rangeDeleted += $cDel;
+                $cRating = round((float) ($cur['averageRating'] ?? 0), 1);
+
+                $history[] = [
+                    'date' => $todayDate,
+                    'before' => $cBefore,
+                    'total' => $cTotal,
+                    'newReviews' => $cNew,
+                    'deletedReviews' => $cDel,
+                    'netChange' => $cDiff,
+                    'rating' => $cRating,
+                ];
+
+                if (! isset($dailyMap[$todayDate])) {
+                    $dailyMap[$todayDate] = [
+                        'date' => $todayDate,
+                        'profilesCount' => 0,
+                        'totalReviews' => 0,
+                        'newReviews' => 0,
+                        'deletedReviews' => 0,
+                        'netChange' => 0,
+                        'ratingSum' => 0.0,
+                        'ratedCount' => 0,
+                    ];
+                }
+                $dailyMap[$todayDate]['profilesCount']++;
+                $dailyMap[$todayDate]['totalReviews'] += $cTotal;
+                $dailyMap[$todayDate]['newReviews'] += $cNew;
+                $dailyMap[$todayDate]['deletedReviews'] += $cDel;
+                $dailyMap[$todayDate]['netChange'] += $cDiff;
+                if ($cRating > 0) {
+                    $dailyMap[$todayDate]['ratingSum'] += $cRating;
+                    $dailyMap[$todayDate]['ratedCount']++;
+                }
+
                 if ($cDel > 0) {
                     $event = [
                         'date' => $todayDate,

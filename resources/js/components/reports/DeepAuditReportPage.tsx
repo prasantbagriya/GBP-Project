@@ -229,28 +229,65 @@ export const DeepAuditReportPage: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  const handleCopyWhatsApp = () => {
-    if (!data) return;
+  const buildWhatsAppSummary = (): string => {
+    if (!data) return '';
     const s = data.summary;
     const lines: string[] = [
       '*GBP Deep Audit & Custom Report*',
       `Period: ${s.fromDate} to ${s.toDate}`,
       '------------------------------------',
-      `Profiles: ${s.totalProfiles} | Combined Reviews: ${s.combinedTotalReviews}`,
-      `New Reviews: +${s.rangeNewReviews} | Deleted / Dropped: ${s.rangeDeletedReviews}`,
-      `Today's Target: ${s.totalTargetsToday} | Delivered: ${s.totalDeliveredToday} | Shortfall: ${s.totalShortfallToday}`,
-      `Average Rating: ${s.averageRating}★ | Pending Replies: ${s.totalPending}`,
       '',
     ];
+
+    data.profiles.forEach((p, idx) => {
+      const bracket = p.assignedStaffBracket ? ` ${p.assignedStaffBracket}` : '';
+      lines.push(`📍 ${idx + 1}. *${p.title}*${bracket}`);
+      if (p.assignedStaffPhone) {
+        lines.push(`📞 Phone: ${p.assignedStaffPhone}`);
+      }
+      const statusText = p.todayShortfall > 0 ? `⚠️ Shortfall: ${p.todayShortfall}` : '✅ Target Met';
+      lines.push(`🎯 Target: ${p.todayTarget} | Delivered: ${p.todayDelivered} | ${statusText}`);
+      lines.push(
+        `📈 Range New: +${p.rangeNewReviews} | 🗑️ Deleted: ${p.rangeDeletedReviews} | Net: ${p.netChange >= 0 ? `+${p.netChange}` : p.netChange}`
+      );
+      lines.push(`⭐ Rating: ${Number(p.averageRating).toFixed(1)} | Total Reviews: ${p.currentTotalReviews}`);
+      lines.push('');
+    });
+
+    lines.push('------------------------------------');
+    lines.push('*Overall Summary:*');
+    lines.push(`Total Profiles: ${s.totalProfiles} | Combined Reviews: ${s.combinedTotalReviews}`);
+    lines.push(`New Reviews (Range): +${s.rangeNewReviews} | Deleted / Dropped: ${s.rangeDeletedReviews}`);
+    lines.push(`Today's Target: ${s.totalTargetsToday} | Delivered: ${s.totalDeliveredToday} | Shortfall: ${s.totalShortfallToday}`);
+    lines.push(`Average Rating: ${Number(s.averageRating).toFixed(1)}★ | Pending Replies: ${s.totalPending}`);
+
     if (data.deletedTimeline.length > 0) {
-      lines.push('*Deleted / Dropped Reviews:*');
+      lines.push('');
+      lines.push('*Deleted / Dropped Reviews Timeline:*');
       data.deletedTimeline.slice(0, 15).forEach((d, idx) => {
-        lines.push(`${idx + 1}. ${d.date} — *${d.title}* ${d.staffBracket}: -${d.deletedCount} deleted (${d.before} ➔ ${d.after})`);
+        const dBracket = d.staffBracket ? ` ${d.staffBracket}` : '';
+        lines.push(`${idx + 1}. ${d.date} — *${d.title}*${dBracket}: -${d.deletedCount} deleted (${d.before} ➔ ${d.after})`);
+        if (d.staffPhone) {
+          lines.push(`   📞 Phone: ${d.staffPhone}`);
+        }
       });
     }
-    navigator.clipboard.writeText(lines.join('\n'));
+
+    return lines.join('\n');
+  };
+
+  const handleCopyWhatsApp = () => {
+    const text = buildWhatsAppSummary();
+    if (!text) return;
+    navigator.clipboard.writeText(text);
     setCopiedWa(true);
     setTimeout(() => setCopiedWa(false), 2500);
+  };
+
+  const handleSendWhatsApp = () => {
+    const text = buildWhatsAppSummary();
+    if (!text) return;
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
   };
 
   const handlePrintPdf = () => {
@@ -390,12 +427,21 @@ export const DeepAuditReportPage: React.FC = () => {
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={handleCopyWhatsApp}
+              onClick={handleSendWhatsApp}
               disabled={!data}
               className="h-9 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Send WhatsApp</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyWhatsApp}
+              disabled={!data}
+              className="h-9 px-3 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
               {copiedWa ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedWa ? 'Copied Summary!' : 'Copy WhatsApp'}</span>
+              <span>{copiedWa ? 'Copied!' : 'Copy WhatsApp'}</span>
             </button>
             <button
               type="button"
@@ -426,6 +472,7 @@ export const DeepAuditReportPage: React.FC = () => {
               { label: '7 Days', days: 7 },
               { label: '14 Days', days: 14 },
               { label: '30 Days', days: 30 },
+              { label: '60 Days', days: 60 },
             ].map((p) => (
               <button
                 key={p.days}
@@ -507,7 +554,9 @@ export const DeepAuditReportPage: React.FC = () => {
             <p className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
               {data.summary.combinedTotalReviews.toLocaleString()}
             </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">{data.summary.totalProfiles} profiles · {data.summary.averageRating}★ avg</p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {data.summary.totalProfiles} profiles · {Number(data.summary.averageRating).toFixed(1)}★ avg
+            </p>
           </div>
 
           <div className="card p-4">
