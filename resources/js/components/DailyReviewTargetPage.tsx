@@ -1103,9 +1103,6 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       const staffPhone = getStaffPhoneForProfile(p.id, p.title);
 
       lines.push(`📍 ${idx + 1}. *${p.title}*${staffBracket ? ` ${staffBracket}` : ''}`);
-      if (staffTag) {
-        lines.push(`👤 Staff: ${staffTag}`);
-      }
       if (staffPhone) {
         lines.push(`📞 Phone: ${staffPhone}`);
       }
@@ -1269,9 +1266,6 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         totalShortfall += item.shortfall;
 
         lines.push(`📍 ${i + 1}. *${item.p.title}*${item.staffBracket ? ` ${item.staffBracket}` : ''}`);
-        if (item.staffTag) {
-          lines.push(`👤 Staff: ${item.staffTag}`);
-        }
         if (item.staffPhone) {
           lines.push(`📞 Phone: ${item.staffPhone}`);
         }

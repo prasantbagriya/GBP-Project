@@ -19,7 +19,7 @@
     ]
   },
   "resources/js/components/DailyReviewTargetPage.tsx": {
-    "file": "assets/DailyReviewTargetPage-BO1Fv6GF.js",
+    "file": "assets/DailyReviewTargetPage-DMzc9PCL.js",
     "name": "DailyReviewTargetPage",
     "src": "resources/js/components/DailyReviewTargetPage.tsx",
     "isDynamicEntry": true,
@@ -75,7 +75,7 @@
     ]
   },
   "resources/js/components/reports/ReportsDashboard.tsx": {
-    "file": "assets/ReportsDashboard-7fZ0OCOv.js",
+    "file": "assets/ReportsDashboard-W-kTX2jf.js",
     "name": "ReportsDashboard",
     "src": "resources/js/components/reports/ReportsDashboard.tsx",
     "isDynamicEntry": true,
@@ -87,7 +87,7 @@
     ]
   },
   "resources/js/main.tsx": {
-    "file": "assets/main-BiHJxqtB.js",
+    "file": "assets/main-mx2Fc7mh.js",
     "name": "main",
     "src": "resources/js/main.tsx",
     "isEntry": true,
