@@ -80,7 +80,7 @@ export interface SentimentAnalysis {
   actionRecommendation: string;
 }
 
-export type TabType = 'dashboard' | 'reviews' | 'reports' | 'autoreply' | 'posts' | 'services' | 'sheets' | 'growth' | 'whatsappReport' | 'reviewTargets' | 'widget' | 'team' | 'facebook' | 'chat' | 'maprank';
+export type TabType = 'dashboard' | 'reviews' | 'reports' | 'deepReport' | 'autoreply' | 'posts' | 'services' | 'sheets' | 'growth' | 'whatsappReport' | 'reviewTargets' | 'widget' | 'team' | 'facebook' | 'chat' | 'maprank';
 
 export type HubType = 'reputation' | 'inbox' | 'automation' | 'reports' | 'team';
 

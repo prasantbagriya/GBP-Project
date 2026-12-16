@@ -19,7 +19,7 @@
     ]
   },
   "resources/js/components/DailyReviewTargetPage.tsx": {
-    "file": "assets/DailyReviewTargetPage-DOb8-dJT.js",
+    "file": "assets/DailyReviewTargetPage-D3I_HZT6.js",
     "name": "DailyReviewTargetPage",
     "src": "resources/js/components/DailyReviewTargetPage.tsx",
     "isDynamicEntry": true,
@@ -74,8 +74,20 @@
       "_vendor-react-De_fQwJ6.js"
     ]
   },
+  "resources/js/components/reports/DeepAuditReportPage.tsx": {
+    "file": "assets/DeepAuditReportPage-Bk8B1N4E.js",
+    "name": "DeepAuditReportPage",
+    "src": "resources/js/components/reports/DeepAuditReportPage.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-CbXtAM7H.js",
+      "_vendor-motion-BSBC45Le.js",
+      "_vendor-react-De_fQwJ6.js",
+      "resources/js/main.tsx"
+    ]
+  },
   "resources/js/components/reports/ReportsDashboard.tsx": {
-    "file": "assets/ReportsDashboard-BUDPtgFJ.js",
+    "file": "assets/ReportsDashboard-CM2O_YUA.js",
     "name": "ReportsDashboard",
     "src": "resources/js/components/reports/ReportsDashboard.tsx",
     "isDynamicEntry": true,
@@ -87,7 +99,7 @@
     ]
   },
   "resources/js/main.tsx": {
-    "file": "assets/main-CK3tDlVq.js",
+    "file": "assets/main-g63JfY_p.js",
     "name": "main",
     "src": "resources/js/main.tsx",
     "isEntry": true,
@@ -100,12 +112,13 @@
       "resources/js/components/DailyReviewTargetPage.tsx",
       "resources/js/components/TeamManagement.tsx",
       "resources/js/components/reports/ReportsDashboard.tsx",
+      "resources/js/components/reports/DeepAuditReportPage.tsx",
       "resources/js/components/facebook/FacebookDashboard.tsx",
       "resources/js/components/chat/ChatManager.tsx",
       "resources/js/components/MapRankDashboard.tsx"
     ],
     "css": [
-      "assets/main-Dkn6QCXz.css"
+      "assets/main-B_vdg3l2.css"
     ]
   }
 }

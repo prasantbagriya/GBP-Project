@@ -16,6 +16,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -7562,5 +7563,337 @@ class GoogleBusinessController extends Controller
         }
 
         return $formatted;
+    }
+
+    /**
+     * Deep-dive audit report combining daily targets, custom date-range growth,
+     * date-wise deleted/dropped reviews, and customer review details.
+     */
+    public function getDeepReport(Request $request): JsonResponse
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['success' => false, 'error' => 'Unauthenticated.'], 401);
+        }
+
+        $tz = 'Asia/Kolkata';
+        $todayDate = $this->getBusinessDate();
+        $defaultFrom = Carbon::createFromFormat('Y-m-d', $todayDate, $tz)->subDays(13)->toDateString();
+
+        $fromInput = (string) $request->query('from', $defaultFrom);
+        $toInput = (string) $request->query('to', $todayDate);
+        $fromDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $fromInput) ? $fromInput : $defaultFrom;
+        $toDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $toInput) ? $toInput : $todayDate;
+        if ($fromDate > $toDate) {
+            [$fromDate, $toDate] = [$toDate, $fromDate];
+        }
+
+        $locationFilter = trim((string) $request->query('location', 'all'));
+
+        $nowIst = Carbon::now($tz);
+        $weekStartStr = $nowIst->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+        $todayDayIdx = ((int) $nowIst->dayOfWeekIso) - 1; // 0=Mon .. 6=Sun
+        $savedTargets = $this->getServerData('gbp_review_targets_'.$weekStartStr);
+        if (! is_array($savedTargets)) {
+            $savedTargets = [];
+        }
+
+        // Load latest cached multi-profile report for current baseline/totals
+        $token = $this->getPersistentToken() ?? [];
+        $userEmail = $token['user_email'] ?? $user->email;
+        $savedReport = $this->getServerData('gbp_multi_report_'.md5((string) $userEmail));
+        $currentLocations = [];
+        if (is_array($savedReport) && ! empty($savedReport['locations'])) {
+            foreach ($this->filterLocationsForUser($savedReport['locations']) as $loc) {
+                $locId = (string) ($loc['id'] ?? $loc['name'] ?? '');
+                if ($locId !== '') {
+                    $currentLocations[$locId] = $loc;
+                }
+            }
+        }
+
+        // Query SQL ReviewReportItem records in [fromDate, toDate]
+        $rawItems = ReviewReportItem::query()
+            ->whereDate('report_date', '>=', $fromDate)
+            ->whereDate('report_date', '<=', $toDate)
+            ->orderBy('report_date', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
+
+        // Deduplicate by (location_name, report_date) keeping latest row per day
+        $perLocDate = [];
+        foreach ($rawItems as $item) {
+            $locKey = (string) $item->location_name;
+            $title = (string) $item->title;
+            if (! $user->isAdmin() && ! $user->canAccessLocation($title, $locKey)) {
+                continue;
+            }
+            $dateStr = $item->report_date instanceof Carbon
+                ? $item->report_date->toDateString()
+                : substr((string) $item->report_date, 0, 10);
+            $perLocDate[$locKey][$dateStr] = $item;
+        }
+
+        // Ensure all current locations exist in profile map even if no SQL history in range
+        $allLocKeys = array_unique(array_merge(array_keys($currentLocations), array_keys($perLocDate)));
+        $profiles = [];
+        $deletedTimeline = [];
+        $dailyMap = [];
+
+        foreach ($allLocKeys as $locKey) {
+            $cur = $currentLocations[$locKey] ?? null;
+            $dateRows = $perLocDate[$locKey] ?? [];
+            ksort($dateRows);
+
+            $latestRow = ! empty($dateRows) ? end($dateRows) : null;
+            $title = (string) ($cur['title'] ?? ($latestRow?->title ?? 'Google Profile'));
+
+            if (! $user->isAdmin() && ! $user->canAccessLocation($title, $locKey)) {
+                continue;
+            }
+
+            if ($locationFilter !== '' && $locationFilter !== 'all' && $locationFilter !== $locKey && $locationFilter !== ($cur['v4Name'] ?? '')) {
+                continue;
+            }
+
+            $staffBracket = self::getPermanentStaffBracket($title);
+            $staffPhone = self::getPermanentStaffPhone($title);
+            $currentTotal = (int) ($cur['totalReviews'] ?? ($latestRow?->total_reviews ?? 0));
+            $avgRating = round((float) ($cur['averageRating'] ?? ($latestRow?->average_rating ?? 0)), 1);
+            $repliedCount = (int) ($cur['repliedCount'] ?? ($latestRow?->replied_count ?? 0));
+            $pendingCount = (int) ($cur['pendingCount'] ?? ($latestRow?->pending_count ?? 0));
+
+            $targetConf = $savedTargets[$locKey] ?? null;
+            $todayTarget = is_array($targetConf) && isset($targetConf['dailyTargets'][$todayDayIdx])
+                ? (int) $targetConf['dailyTargets'][$todayDayIdx]
+                : 5;
+            $todayDelivered = is_array($targetConf) && ! empty($targetConf['isVerified'][$todayDayIdx])
+                ? (int) ($targetConf['verifiedReviews'][$todayDayIdx] ?? 0)
+                : (int) max((int) ($cur['todayNewReviews'] ?? 0), max(0, (int) ($cur['difference'] ?? 0)));
+            $todayShortfall = max(0, $todayTarget - $todayDelivered);
+
+            $rangeNew = 0;
+            $rangeDeleted = 0;
+            $deletedEvents = [];
+            $history = [];
+
+            foreach ($dateRows as $dStr => $row) {
+                $before = (int) $row->before_today_reviews;
+                $total = (int) $row->total_reviews;
+                $newOnDate = max(0, (int) $row->today_new_reviews);
+                $diff = $total - $before;
+
+                $deletedOnDate = 0;
+                if ($before > 0) {
+                    if ($diff < 0) {
+                        $deletedOnDate = abs($diff) + $newOnDate;
+                    } elseif ($newOnDate > $diff) {
+                        $deletedOnDate = $newOnDate - $diff;
+                    }
+                }
+
+                $rangeNew += $newOnDate;
+                $rangeDeleted += $deletedOnDate;
+
+                $history[] = [
+                    'date' => $dStr,
+                    'before' => $before,
+                    'total' => $total,
+                    'newReviews' => $newOnDate,
+                    'deletedReviews' => $deletedOnDate,
+                    'netChange' => $diff,
+                    'rating' => round((float) $row->average_rating, 1),
+                ];
+
+                if ($deletedOnDate > 0) {
+                    $event = [
+                        'date' => $dStr,
+                        'locationName' => $locKey,
+                        'title' => $title,
+                        'staffBracket' => $staffBracket,
+                        'staffPhone' => $staffPhone,
+                        'before' => $before,
+                        'newOnDate' => $newOnDate,
+                        'after' => $total,
+                        'deletedCount' => $deletedOnDate,
+                        'netDiff' => $diff,
+                    ];
+                    $deletedEvents[] = $event;
+                    $deletedTimeline[] = $event;
+                }
+
+                if (! isset($dailyMap[$dStr])) {
+                    $dailyMap[$dStr] = [
+                        'date' => $dStr,
+                        'profilesCount' => 0,
+                        'totalReviews' => 0,
+                        'newReviews' => 0,
+                        'deletedReviews' => 0,
+                        'netChange' => 0,
+                        'ratingSum' => 0.0,
+                        'ratedCount' => 0,
+                    ];
+                }
+                $dailyMap[$dStr]['profilesCount']++;
+                $dailyMap[$dStr]['totalReviews'] += $total;
+                $dailyMap[$dStr]['newReviews'] += $newOnDate;
+                $dailyMap[$dStr]['deletedReviews'] += $deletedOnDate;
+                $dailyMap[$dStr]['netChange'] += $diff;
+                if ((float) $row->average_rating > 0) {
+                    $dailyMap[$dStr]['ratingSum'] += (float) $row->average_rating;
+                    $dailyMap[$dStr]['ratedCount']++;
+                }
+            }
+
+            // Include today's live drop if not yet reflected in SQL
+            if ($cur && ! isset($dateRows[$todayDate]) && $toDate >= $todayDate) {
+                $cBefore = (int) ($cur['beforeTodayReviews'] ?? 0);
+                $cTotal = (int) ($cur['totalReviews'] ?? 0);
+                $cNew = max(0, (int) ($cur['todayNewReviews'] ?? 0));
+                $cDiff = $cTotal - $cBefore;
+                $cDel = 0;
+                if ($cBefore > 0) {
+                    if ($cDiff < 0) {
+                        $cDel = abs($cDiff) + $cNew;
+                    } elseif ($cNew > $cDiff) {
+                        $cDel = $cNew - $cDiff;
+                    }
+                }
+                $rangeNew += $cNew;
+                $rangeDeleted += $cDel;
+                if ($cDel > 0) {
+                    $event = [
+                        'date' => $todayDate,
+                        'locationName' => $locKey,
+                        'title' => $title,
+                        'staffBracket' => $staffBracket,
+                        'staffPhone' => $staffPhone,
+                        'before' => $cBefore,
+                        'newOnDate' => $cNew,
+                        'after' => $cTotal,
+                        'deletedCount' => $cDel,
+                        'netDiff' => $cDiff,
+                    ];
+                    $deletedEvents[] = $event;
+                    $deletedTimeline[] = $event;
+                }
+            }
+
+            $profiles[] = [
+                'id' => $locKey,
+                'v4Name' => $cur['v4Name'] ?? null,
+                'title' => $title,
+                'averageRating' => $avgRating,
+                'currentTotalReviews' => $currentTotal,
+                'repliedCount' => $repliedCount,
+                'pendingCount' => $pendingCount,
+                'assignedStaffBracket' => $staffBracket,
+                'assignedStaffPhone' => $staffPhone,
+                'todayTarget' => $todayTarget,
+                'todayDelivered' => $todayDelivered,
+                'todayShortfall' => $todayShortfall,
+                'rangeNewReviews' => $rangeNew,
+                'rangeDeletedReviews' => $rangeDeleted,
+                'netChange' => $rangeNew - $rangeDeleted,
+                'deletedEvents' => $deletedEvents,
+                'history' => $history,
+            ];
+        }
+
+        usort($profiles, fn (array $a, array $b) => $a['averageRating'] <=> $b['averageRating']);
+        usort($deletedTimeline, fn (array $a, array $b) => strcmp($b['date'], $a['date']));
+
+        ksort($dailyMap);
+        $dailyBreakdown = [];
+        foreach ($dailyMap as $d) {
+            $dailyBreakdown[] = [
+                'date' => $d['date'],
+                'profilesCount' => $d['profilesCount'],
+                'totalReviews' => $d['totalReviews'],
+                'newReviews' => $d['newReviews'],
+                'deletedReviews' => $d['deletedReviews'],
+                'netChange' => $d['netChange'],
+                'averageRating' => $d['ratedCount'] > 0 ? round($d['ratingSum'] / $d['ratedCount'], 1) : 5.0,
+            ];
+        }
+        $dailyBreakdown = array_reverse($dailyBreakdown);
+
+        // Fetch individual reviews in range from SQL google_reviews
+        $allowedTitlesByLoc = [];
+        foreach ($profiles as $p) {
+            $allowedTitlesByLoc[$p['id']] = $p['title'];
+            if (! empty($p['v4Name'])) {
+                $allowedTitlesByLoc[$p['v4Name']] = $p['title'];
+            }
+        }
+
+        $reviewsList = [];
+        $starDist = [5 => 0, 4 => 0, 3 => 0, 2 => 0, 1 => 0];
+        $sqlReviews = DB::table('google_reviews')
+            ->whereDate('create_time', '>=', $fromDate)
+            ->whereDate('create_time', '<=', $toDate)
+            ->orderByDesc('create_time')
+            ->limit(250)
+            ->get();
+
+        foreach ($sqlReviews as $rev) {
+            $locName = (string) $rev->location_name;
+            $v4 = (string) ($rev->v4_name ?? '');
+            $matchedTitle = $allowedTitlesByLoc[$locName] ?? ($allowedTitlesByLoc[$v4] ?? null);
+            if ($matchedTitle === null) {
+                // Check authorization directly if location key format differs
+                $resolvedTitle = $this->resolveLocationTitleForAuth($locName);
+                if (! $user->isAdmin() && ! $user->canAccessLocation($resolvedTitle, $locName)) {
+                    continue;
+                }
+                if ($locationFilter !== '' && $locationFilter !== 'all' && $locationFilter !== $locName && $locationFilter !== $v4) {
+                    continue;
+                }
+                $matchedTitle = $resolvedTitle ?: $locName;
+            }
+
+            $star = max(1, min(5, (int) ($rev->star_number ?? 5)));
+            $starDist[$star]++;
+            $reviewsList[] = [
+                'reviewId' => (string) $rev->review_id,
+                'locationName' => $locName,
+                'locationTitle' => $matchedTitle,
+                'reviewerName' => (string) ($rev->reviewer_name ?: 'Customer'),
+                'starNumber' => $star,
+                'comment' => (string) ($rev->comment ?? ''),
+                'createTime' => $rev->create_time ? Carbon::parse($rev->create_time)->toIso8601String() : null,
+                'replyComment' => $rev->reply_comment ? (string) $rev->reply_comment : null,
+                'replyTime' => $rev->reply_time ? Carbon::parse($rev->reply_time)->toIso8601String() : null,
+                'isReplied' => ! empty($rev->reply_comment),
+            ];
+        }
+
+        $summary = [
+            'fromDate' => $fromDate,
+            'toDate' => $toDate,
+            'totalProfiles' => count($profiles),
+            'combinedTotalReviews' => array_sum(array_column($profiles, 'currentTotalReviews')),
+            'rangeNewReviews' => array_sum(array_column($profiles, 'rangeNewReviews')),
+            'rangeDeletedReviews' => array_sum(array_column($profiles, 'rangeDeletedReviews')),
+            'totalTargetsToday' => array_sum(array_column($profiles, 'todayTarget')),
+            'totalDeliveredToday' => array_sum(array_column($profiles, 'todayDelivered')),
+            'totalShortfallToday' => array_sum(array_column($profiles, 'todayShortfall')),
+            'totalReplied' => array_sum(array_column($profiles, 'repliedCount')),
+            'totalPending' => array_sum(array_column($profiles, 'pendingCount')),
+            'averageRating' => count($profiles) > 0
+                ? round(array_sum(array_column($profiles, 'averageRating')) / count($profiles), 1)
+                : 5.0,
+        ];
+
+        return response()->json([
+            'success' => true,
+            'summary' => $summary,
+            'profiles' => $profiles,
+            'deletedTimeline' => $deletedTimeline,
+            'dailyBreakdown' => $dailyBreakdown,
+            'reviews' => $reviewsList,
+            'starDistribution' => $starDist,
+        ]);
     }
 }

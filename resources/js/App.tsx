@@ -68,6 +68,7 @@ import { InfoTooltip } from './components/InfoTooltip';
 const DailyReviewTargetPage = lazy(() => import('./components/DailyReviewTargetPage').then(m => ({ default: m.DailyReviewTargetPage })));
 const TeamManagement = lazy(() => import('./components/TeamManagement').then(m => ({ default: m.TeamManagement })));
 const ReportsDashboard = lazy(() => import('./components/reports/ReportsDashboard').then(m => ({ default: m.ReportsDashboard })));
+const DeepAuditReportPage = lazy(() => import('./components/reports/DeepAuditReportPage').then(m => ({ default: m.DeepAuditReportPage })));
 const FacebookDashboard = lazy(() => import('./components/facebook/FacebookDashboard').then(m => ({ default: m.FacebookDashboard })));
 const ChatManager = lazy(() => import('./components/chat/ChatManager').then(m => ({ default: m.ChatManager })));
 const MapRankDashboard = lazy(() => import('./components/MapRankDashboard').then(m => ({ default: m.MapRankDashboard })));
@@ -89,7 +90,7 @@ export default function App() {
       setActiveHub('inbox');
     } else if (['autoreply'].includes(activeTab)) {
       setActiveHub('automation');
-    } else if (['reports', 'whatsappReport', 'reviewTargets', 'sheets'].includes(activeTab)) {
+    } else if (['reports', 'deepReport', 'whatsappReport', 'reviewTargets', 'sheets'].includes(activeTab)) {
       setActiveHub('reports');
     } else if (['team'].includes(activeTab)) {
       setActiveHub('team');
@@ -304,6 +305,7 @@ export default function App() {
     connectGoogle: 'Connect Google Account',
     disconnect: 'Disconnect Account',
     whatsappReport: 'WhatsApp Report',
+    deepReport: 'Deep Audit Report',
     reviewTargets: 'Daily Targets',
     widget: 'Website Widget',
     team: 'Team & Access',
@@ -2127,6 +2129,7 @@ export default function App() {
       subtitle: '',
       items: [
         { id: 'reports', label: 'Executive Analytics', icon: <TrendingUp className="w-4 h-4 text-indigo-600 shrink-0" /> },
+        { id: 'deepReport', label: 'Deep Audit & Deleted Log', icon: <BarChart3 className="w-4 h-4 text-rose-600 shrink-0" /> },
         { id: 'maprank', label: 'MapRank Pro (Local SEO)', icon: <MapPin className="w-4 h-4 text-rose-500 shrink-0" /> },
         { id: 'reviewTargets', label: 'Daily Review Targets', icon: <Target className="w-4 h-4 text-indigo-500 shrink-0" /> },
         { id: 'whatsappReport', label: 'WhatsApp Daily Digest', icon: <MessageCircle className="w-4 h-4 text-emerald-500 shrink-0" /> },
@@ -2231,7 +2234,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setActiveHub('reports');
-                if (!['reports', 'whatsappReport', 'reviewTargets', 'sheets'].includes(activeTab)) {
+                if (!['reports', 'deepReport', 'whatsappReport', 'reviewTargets', 'sheets'].includes(activeTab)) {
                   setActiveTab('reports');
                 }
                 if (sidebarCollapsed) setSidebarCollapsed(false);
@@ -2910,6 +2913,14 @@ export default function App() {
                 </div>
                 <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
                   <button 
+                    onClick={() => setActiveTab('deepReport')}
+                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium rounded-lg shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    title="Open Deep Audit, Custom Date Range & Deleted Reviews Report"
+                  >
+                    <BarChart3 className="w-4 h-4 shrink-0" />
+                    <span>Deep Report</span>
+                  </button>
+                  <button 
                     onClick={() => setActiveTab('reviewTargets')}
                     className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                     title="Open Target Planner"
@@ -3248,6 +3259,13 @@ export default function App() {
                 setActiveTab('dashboard');
               }}
             />
+          )}
+
+          {/* ================= TAB: DEEP AUDIT & DELETED REVIEWS REPORT ================= */}
+          {activeTab === 'deepReport' && (
+            <Suspense fallback={<div className="p-10 text-center text-xs text-slate-500">Loading Deep Audit Report...</div>}>
+              <DeepAuditReportPage />
+            </Suspense>
           )}
 
           {/* ================= TAB: DAILY REVIEW TARGETS & GOALS ================= */}
