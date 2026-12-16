@@ -71,7 +71,7 @@ class FacebookPageController extends Controller
 
         return response()->json([
             'configured' => $this->fbApi->isConfigured(),
-            'app_id' => $user->isAdmin() ? (config('services.facebook.app_id') ?: env('FACEBOOK_APP_ID')) : null,
+            'app_id' => $user->isAdmin() ? config('services.facebook.app_id') : null,
             'pages_count' => $pages->count(),
             'pages' => $pages,
             'has_pages' => $pages->isNotEmpty(),
@@ -174,7 +174,7 @@ class FacebookPageController extends Controller
         } catch (Exception $e) {
             Log::error('Facebook OAuth processing failed: '.$e->getMessage());
 
-            return redirect('/?tab=facebook&status=error&message='.urlencode($e->getMessage()));
+            return redirect('/?tab=facebook&status=error&message='.urlencode('Failed to complete Facebook OAuth authentication.'));
         }
     }
 
@@ -378,9 +378,9 @@ class FacebookPageController extends Controller
 
         $validated = $request->validate([
             'message' => ['nullable', 'string'],
-            'link' => ['nullable', 'url'],
+            'link' => ['nullable', 'url:http,https', 'max:2000'],
             'photo' => ['nullable', 'image', 'max:15360'], // 15MB max
-            'photo_url' => ['nullable', 'url'],
+            'photo_url' => ['nullable', 'url:http,https', 'max:2000'],
             'published' => ['nullable', 'boolean'],
             'scheduled_publish_time' => ['nullable', 'integer'],
         ]);
@@ -392,6 +392,8 @@ class FacebookPageController extends Controller
             ], 422);
         }
 
+        $tempFilePath = null;
+
         try {
             $postData = [
                 'message' => $validated['message'] ?? '',
@@ -401,10 +403,10 @@ class FacebookPageController extends Controller
             ];
 
             // If an image was uploaded, store temporarily to send to Meta API
-            $tempFilePath = null;
             if ($request->hasFile('photo')) {
                 $file = $request->file('photo');
-                $tempName = 'fb_upload_'.uniqid().'.'.$file->getClientOriginalExtension();
+                $ext = strtolower((string) $file->getClientOriginalExtension()) ?: 'jpg';
+                $tempName = 'fb_upload_'.uniqid().'.'.$ext;
                 $tempPath = storage_path('app/temp');
                 if (! File::isDirectory($tempPath)) {
                     File::makeDirectory($tempPath, 0755, true);
@@ -418,11 +420,6 @@ class FacebookPageController extends Controller
 
             $result = $this->fbApi->createPost($page->page_id, $page->access_token, $postData);
 
-            // Clean up temporary image
-            if ($tempFilePath && File::exists($tempFilePath)) {
-                @unlink($tempFilePath);
-            }
-
             return response()->json([
                 'success' => true,
                 'message' => empty($postData['published']) ? 'Post scheduled successfully!' : 'Post published to Facebook successfully!',
@@ -433,6 +430,10 @@ class FacebookPageController extends Controller
                 'success' => false,
                 'message' => 'Failed to publish post: '.$e->getMessage(),
             ], 422);
+        } finally {
+            if ($tempFilePath && File::exists($tempFilePath)) {
+                @unlink($tempFilePath);
+            }
         }
     }
 
@@ -652,9 +653,9 @@ class FacebookPageController extends Controller
         // Check language
         $isHindi = preg_match('/[\x{0900}-\x{097F}]/u', $comment) || preg_match('/\b(bahut|achha|badiya|dhanyawad|accha|shandar|shukriya|namaste|sir|kripya)\b/i', $comment);
 
-        $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
+        $apiKey = config('services.gemini.api_key');
         $modelsToTry = array_values(array_filter(array_unique([
-            config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash',
+            config('services.gemini.model') ?: 'gemini-2.5-flash',
             'gemini-2.5-flash',
             'gemini-2.0-flash',
         ])));
@@ -669,7 +670,9 @@ class FacebookPageController extends Controller
 
             foreach ($modelsToTry as $model) {
                 try {
-                    $response = Http::timeout(8)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                    $response = Http::timeout(8)->withHeaders([
+                        'x-goog-api-key' => $apiKey,
+                    ])->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                         'contents' => [
                             ['parts' => [['text' => $prompt]]],
                         ],
@@ -747,8 +750,8 @@ class FacebookPageController extends Controller
         $tone = $validated['tone'] ?? 'Engaging & Professional';
         $lang = $validated['language'] ?? 'English & Hinglish';
 
-        $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
-        $model = config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
+        $apiKey = config('services.gemini.api_key');
+        $model = config('services.gemini.model') ?: 'gemini-2.5-flash';
 
         if (! empty($apiKey)) {
             $prompt = "You are a professional social media marketing copywriter. Create a viral, high-converting Facebook post for '{$businessName}'.\n"
@@ -763,7 +766,9 @@ class FacebookPageController extends Controller
                 .'5. Do not include markdown meta wrappers or quotes.';
 
             try {
-                $response = Http::timeout(10)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                $response = Http::timeout(10)->withHeaders([
+                    'x-goog-api-key' => $apiKey,
+                ])->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                     'contents' => [
                         ['parts' => [['text' => $prompt]]],
                     ],

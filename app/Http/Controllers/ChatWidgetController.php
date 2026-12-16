@@ -24,16 +24,26 @@ class ChatWidgetController extends Controller
      */
     public function init(Request $request): JsonResponse
     {
+        $validated = $request->validate([
+            'widget_id' => ['nullable', 'string', 'max:64'],
+            'visitor_token' => ['nullable', 'string', 'max:128'],
+            'visitor_name' => ['nullable', 'string', 'max:255'],
+            'visitor_email' => ['nullable', 'email', 'max:255'],
+            'visitor_phone' => ['nullable', 'string', 'max:50'],
+            'page_url' => ['nullable', 'string', 'max:2000'],
+            'referrer' => ['nullable', 'string', 'max:2000'],
+        ]);
+
         try {
-            $widgetUuid = $request->input('widget_id');
+            $widgetUuid = $validated['widget_id'] ?? null;
             $widget = $widgetUuid ? ChatWidget::where('uuid', $widgetUuid)->first() : ChatWidget::getDefault();
 
             if (! $widget) {
                 $widget = ChatWidget::getDefault();
             }
 
-            $visitorToken = $request->input('visitor_token');
-            if (empty($visitorToken)) {
+            $visitorToken = trim((string) ($validated['visitor_token'] ?? ''));
+            if ($visitorToken === '') {
                 $visitorToken = (string) Str::uuid();
             }
 
@@ -50,12 +60,12 @@ class ChatWidgetController extends Controller
                 $conversation = ChatConversation::create([
                     'widget_id' => $widget->id,
                     'visitor_token' => $visitorToken,
-                    'visitor_name' => $request->input('visitor_name'),
-                    'visitor_email' => $request->input('visitor_email'),
-                    'visitor_phone' => $request->input('visitor_phone'),
+                    'visitor_name' => $validated['visitor_name'] ?? null,
+                    'visitor_email' => $validated['visitor_email'] ?? null,
+                    'visitor_phone' => $validated['visitor_phone'] ?? null,
                     'visitor_ip' => $request->ip(),
-                    'visitor_page_url' => $request->input('page_url'),
-                    'visitor_referrer' => $request->input('referrer'),
+                    'visitor_page_url' => $validated['page_url'] ?? null,
+                    'visitor_referrer' => $validated['referrer'] ?? null,
                     'visitor_user_agent' => $request->userAgent(),
                     'status' => 'bot',
                     'priority' => 'normal',
@@ -66,8 +76,8 @@ class ChatWidgetController extends Controller
                 $this->engine->startConversation($conversation);
             } else {
                 // Update page URL if visitor navigated
-                if ($request->filled('page_url')) {
-                    $conversation->update(['visitor_page_url' => $request->input('page_url')]);
+                if (! empty($validated['page_url'])) {
+                    $conversation->update(['visitor_page_url' => $validated['page_url']]);
                 }
             }
 
@@ -370,7 +380,9 @@ class ChatWidgetController extends Controller
     {
         try {
             $requestedUuid = $request->query('widget_id');
-            $targetWidget = $requestedUuid ? ChatWidget::where('uuid', $requestedUuid)->first() : null;
+            $targetWidget = is_string($requestedUuid) && $requestedUuid !== ''
+                ? ChatWidget::where('uuid', $requestedUuid)->first()
+                : null;
             if (! $targetWidget) {
                 $targetWidget = ChatWidget::getDefault();
             }
@@ -423,6 +435,7 @@ class ChatWidgetController extends Controller
 
     // Support toggle expand from inside widget
     window.addEventListener('message', function(ev) {
+        if (ev.origin !== host) return;
         if (ev.data && ev.data.type === 'gbp_chat_toggle_expand') {
             if (ev.data.expanded) {
                 iframe.style.width = '680px';

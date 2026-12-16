@@ -80,5 +80,28 @@ class DeepAuditReportTest extends TestCase
         $memberRes->assertOk()
             ->assertJsonPath('summary.totalProfiles', 1)
             ->assertJsonPath('profiles.0.title', 'Prince Hospital, Sikar');
+
+        // Single-profile filter must still return reviews even when >250 newer reviews exist for other profiles
+        $bulkRows = [];
+        for ($i = 0; $i < 260; $i++) {
+            $bulkRows[] = [
+                'review_id' => 'rev_college_'.$i,
+                'location_name' => 'accounts/1/locations/col',
+                'reviewer_name' => 'College Student '.$i,
+                'star_rating' => 'FIVE',
+                'star_number' => 5,
+                'comment' => 'Great',
+                'create_time' => '2026-12-14 23:00:00',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ];
+        }
+        DB::table('google_reviews')->insert($bulkRows);
+
+        $filteredHospRes = $this->actingAs($admin)
+            ->getJson('/api/gbp/deep-report?from=2026-12-14&to=2026-12-14&location='.urlencode('accounts/1/locations/hosp'));
+        $filteredHospRes->assertOk()
+            ->assertJsonCount(1, 'reviews')
+            ->assertJsonPath('reviews.0.reviewId', 'rev_deep_1');
     }
 }

@@ -685,7 +685,7 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
       <!DOCTYPE html>
       <html>
       <head>
-        <title>GBP Weekly Review Target & Achievement Report - ${weekInfo.formattedRange}</title>
+        <title>GBP Weekly Review Target & Achievement Report - ${escapeHtml(weekInfo.formattedRange)}</title>
         <style>
           @page {
             size: A4 portrait;

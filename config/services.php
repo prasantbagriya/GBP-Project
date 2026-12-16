@@ -44,6 +44,7 @@ return [
         'client_id' => env('GOOGLE_CLIENT_ID'),
         'client_secret' => env('GOOGLE_CLIENT_SECRET'),
         'redirect_uri' => env('GOOGLE_REDIRECT_URI'),
+        'site_verification' => env('GOOGLE_SITE_VERIFICATION', 'T5VaJ-WYl09aUADf0hGF4FmF3rh-wElz2QvzRcZT8rk'),
     ],
 
     'facebook' => [
@@ -58,6 +59,10 @@ return [
         'api_key' => env('BREVO_API_KEY', env('BREVO_KEY')),
         'smtp_key' => env('BREVO_SMTP_KEY'),
         'sms_sender' => env('BREVO_SMS_SENDER', 'PrinceEdu'),
+    ],
+
+    'fast2sms' => [
+        'api_key' => env('FAST2SMS_API_KEY'),
     ],
 
     'map_rank' => [

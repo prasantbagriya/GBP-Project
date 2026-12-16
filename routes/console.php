@@ -15,7 +15,7 @@ Schedule::call(function () {
     if (File::exists($dir)) {
         $expireTime = time() - (24 * 3600);
         foreach (File::files($dir) as $file) {
-            if ($file->getFilename() !== '.gitignore' && $file->getMTime() < $expireTime) {
+            if (! in_array($file->getFilename(), ['.gitignore', '.htaccess'], true) && $file->getMTime() < $expireTime) {
                 @unlink($file->getRealPath());
             }
         }
@@ -28,7 +28,7 @@ Schedule::call(function () {
     if (File::isDirectory($dir)) {
         $expireTime = time() - (90 * 86400);
         foreach (File::files($dir) as $file) {
-            if ($file->getFilename() !== '.gitignore' && $file->getMTime() < $expireTime) {
+            if (! in_array($file->getFilename(), ['.gitignore', '.htaccess'], true) && $file->getMTime() < $expireTime) {
                 @unlink($file->getRealPath());
             }
         }

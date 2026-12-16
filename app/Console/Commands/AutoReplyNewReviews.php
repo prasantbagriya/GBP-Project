@@ -16,6 +16,7 @@ class AutoReplyNewReviews extends Command
      */
     public function handle(GoogleBusinessController $controller): int
     {
+        $controller->setConsoleSystemAccess(true);
         $specificLocation = $this->option('location');
         $force = (bool) $this->option('force');
 

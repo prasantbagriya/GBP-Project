@@ -47,10 +47,10 @@ class SmsService
         Log::info("SMS OTP triggered for {$maskedPhone}");
 
         // 1. Try Brevo (Sendinblue) Transactional SMS API
-        $brevoApiKey = config('services.brevo.api_key') ?: env('BREVO_API_KEY', env('BREVO_KEY'));
-        if (! empty($brevoApiKey)) {
+        $brevoApiKey = (string) (config('services.brevo.api_key') ?: '');
+        if ($brevoApiKey !== '') {
             try {
-                $sender = substr(preg_replace('/[^a-zA-Z0-9]/', '', (string) env('BREVO_SMS_SENDER', 'PrinceEdu')), 0, 11);
+                $sender = substr(preg_replace('/[^a-zA-Z0-9]/', '', (string) config('services.brevo.sms_sender', 'PrinceEdu')), 0, 11);
                 $res = Http::withHeaders([
                     'api-key' => $brevoApiKey,
                     'accept' => 'application/json',
@@ -67,9 +67,9 @@ class SmsService
                     $json = $res->json() ?? [];
                     $remainingCredits = $json['remainingCredits'] ?? null;
                     if ($remainingCredits !== null && (float) $remainingCredits <= 0) {
-                        Log::warning("Brevo SMS accepted but remaining SMS credits are 0 for {$formattedPhone}. SMS will not be dispatched by carrier until credits are recharged.");
+                        Log::warning("Brevo SMS accepted but remaining SMS credits are 0 for {$maskedPhone}.");
                     } else {
-                        Log::info("Brevo SMS dispatched to {$formattedPhone}: ".$res->body());
+                        Log::info("Brevo SMS dispatched to {$maskedPhone}");
                     }
 
                     return [
@@ -80,15 +80,15 @@ class SmsService
                     ];
                 }
 
-                Log::warning("Brevo SMS failed for {$formattedPhone}: (HTTP {$res->status()}) ".$res->body());
+                Log::warning("Brevo SMS failed for {$maskedPhone}: HTTP {$res->status()}");
             } catch (\Throwable $e) {
-                Log::warning("Brevo SMS exception for {$formattedPhone}: ".$e->getMessage());
+                Log::warning("Brevo SMS exception for {$maskedPhone}: ".$e->getMessage());
             }
         }
 
         // 2. Try Fast2SMS (Indian Gateway) if configured
-        $fast2smsKey = env('FAST2SMS_API_KEY');
-        if (! empty($fast2smsKey)) {
+        $fast2smsKey = (string) (config('services.fast2sms.api_key') ?: '');
+        if ($fast2smsKey !== '') {
             try {
                 $digits = preg_replace('/[^0-9]/', '', $phone);
                 if (strlen($digits) > 10) {
@@ -104,7 +104,7 @@ class SmsService
                 ]);
 
                 if ($res->successful()) {
-                    Log::info("Fast2SMS sent successfully to {$digits}: ".$res->body());
+                    Log::info("Fast2SMS dispatched successfully to {$maskedPhone}");
 
                     return [
                         'success' => true,
@@ -113,15 +113,15 @@ class SmsService
                     ];
                 }
             } catch (\Throwable $e) {
-                Log::warning("Fast2SMS exception for {$phone}: ".$e->getMessage());
+                Log::warning("Fast2SMS exception for {$maskedPhone}: ".$e->getMessage());
             }
         }
 
-        // Fallback: Recorded in logs
+        // No SMS gateway configured or all providers failed
         return [
-            'success' => true,
-            'provider' => 'log',
-            'message' => 'SMS OTP generated and dispatched.',
+            'success' => false,
+            'provider' => 'none',
+            'message' => 'SMS gateway is unavailable; OTP could not be delivered via SMS.',
         ];
     }
 }

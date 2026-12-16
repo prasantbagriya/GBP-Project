@@ -127,6 +127,7 @@ export const DeepAuditReportPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<DeepReportResponse | null>(null);
+  const [profileOptions, setProfileOptions] = useState<Array<{ id: string; title: string }>>([]);
 
   const [activeSection, setActiveSection] = useState<'overview' | 'deleted' | 'daily' | 'reviews'>('overview');
   const [starFilter, setStarFilter] = useState<'all' | '5' | '4' | '3' | 'critical'>('all');
@@ -148,6 +149,13 @@ export const DeepAuditReportPage: React.FC = () => {
         setError(json.error || json.message || 'Failed to load deep report.');
       } else {
         setData(json);
+        if (Array.isArray(json.profiles) && json.profiles.length > 0) {
+          if (loc === 'all') {
+            setProfileOptions(json.profiles.map((p: DeepProfileItem) => ({ id: p.id, title: p.title })));
+          } else {
+            setProfileOptions((prev) => (prev.length > 0 ? prev : json.profiles.map((p: DeepProfileItem) => ({ id: p.id, title: p.title }))));
+          }
+        }
       }
     } catch (e: any) {
       setError(e?.message || 'Network error loading deep report.');
@@ -386,7 +394,7 @@ export const DeepAuditReportPage: React.FC = () => {
                       (d) => `
                 <tr>
                   <td><strong>${escapeHtml(d.date)}</strong></td>
-                  <td>${escapeHtml(d.title)} ${escapeHtml(d.staffBracket)}</td>
+                  <td>${escapeHtml(d.title)} ${escapeHtml(d.staffBracket)}${d.staffPhone ? `<br><span style="color:#4338ca;">📞 ${escapeHtml(d.staffPhone)}</span>` : ''}</td>
                   <td>${d.before}</td>
                   <td>+${d.newOnDate}</td>
                   <td>${d.after}</td>
@@ -516,7 +524,7 @@ export const DeepAuditReportPage: React.FC = () => {
               className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium"
             >
               <option value="all">All Connected Profiles</option>
-              {(data?.profiles || []).map((p) => (
+              {(profileOptions.length > 0 ? profileOptions : data?.profiles || []).map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.title}
                 </option>

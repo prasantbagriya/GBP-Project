@@ -134,8 +134,11 @@ class MapRankController extends Controller
 
         /** @var User|null $user */
         $user = Auth::user();
-        if ($user && ! $user->isAdmin() && ! empty($validated['location_name'])) {
-            if (! $user->canAccessLocation($validated['business_name'], $validated['location_name'])) {
+        if (! $user) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+        if (! $user->isAdmin()) {
+            if (! $user->canAccessLocation($validated['business_name'], $validated['location_name'] ?? null)) {
                 return response()->json(['error' => 'Unauthorized for this business profile.'], 403);
             }
         }
@@ -1455,8 +1458,10 @@ class MapRankController extends Controller
         if (! empty($apiKey)) {
             foreach ($modelsToTry as $model) {
                 try {
-                    $response = Http::timeout(15)->connectTimeout(4)->post(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
+                    $response = Http::timeout(15)->connectTimeout(4)->withHeaders([
+                        'x-goog-api-key' => $apiKey,
+                    ])->post(
+                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent",
                         [
                             'contents' => [['parts' => [['text' => $prompt]]]],
                             'generationConfig' => [
@@ -1671,8 +1676,10 @@ class MapRankController extends Controller
                     .'- Return ONLY the final reply text.';
 
                 try {
-                    $res = Http::timeout(8)->connectTimeout(3)->post(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
+                    $res = Http::timeout(8)->connectTimeout(3)->withHeaders([
+                        'x-goog-api-key' => $apiKey,
+                    ])->post(
+                        "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent",
                         [
                             'contents' => [['parts' => [['text' => $prompt]]]],
                             'generationConfig' => [

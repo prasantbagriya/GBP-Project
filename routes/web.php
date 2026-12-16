@@ -43,8 +43,29 @@ Route::get('/app', function () {
 })->name('app');
 
 // Google Search Console HTML File Verification Route
-Route::get('/google{token}.html', function ($token) {
-    return response("google-site-verification: google{$token}.html", 200)
+Route::get('/google{token}.html', function (string $token) {
+    $configuredRaw = (string) (config('services.google.site_verification') ?: '');
+    $allowedTokens = array_values(array_filter(array_map(function (string $entry): string {
+        $trimmed = trim($entry);
+        $trimmed = preg_replace('/^google/i', '', $trimmed);
+        $trimmed = preg_replace('/\.html$/i', '', (string) $trimmed);
+
+        return trim((string) $trimmed);
+    }, preg_split('/[\s,]+/', $configuredRaw) ?: [])));
+
+    $matched = false;
+    foreach ($allowedTokens as $allowed) {
+        if ($allowed !== '' && hash_equals($allowed, $token)) {
+            $matched = true;
+            break;
+        }
+    }
+
+    if (! $matched) {
+        abort(404);
+    }
+
+    return response('google-site-verification: google'.e($token).'.html', 200)
         ->header('Content-Type', 'text/html');
 })->where('token', '[a-zA-Z0-9_-]+');
 
@@ -241,7 +262,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/deep-report', [GoogleBusinessController::class, 'getDeepReport']);
         Route::post('/multi-profile-snapshot', [GoogleBusinessController::class, 'saveProfileSnapshot']);
         Route::match(['get', 'post'], '/review-targets', [GoogleBusinessController::class, 'handleReviewTargets']);
-        Route::match(['get', 'post'], '/clear-cache', [GoogleBusinessController::class, 'clearServerCache']);
+        Route::post('/clear-cache', [GoogleBusinessController::class, 'clearServerCache']);
         Route::get('/widget/reviews', [GoogleBusinessController::class, 'getWidgetReviews']);
     });
 

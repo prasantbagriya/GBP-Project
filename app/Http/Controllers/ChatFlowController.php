@@ -9,7 +9,6 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Str;
 
 class ChatFlowController extends Controller
@@ -89,7 +88,7 @@ class ChatFlowController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'title' => ['required', 'string', 'max:255'],
-            'brand_color' => ['nullable', 'string', 'max:30'],
+            'brand_color' => ['nullable', 'string', 'max:30', 'regex:/^#[0-9a-fA-F]{3,8}$/'],
             'bot_name' => ['nullable', 'string', 'max:255'],
         ]);
 
@@ -446,40 +445,35 @@ class ChatFlowController extends Controller
                 $widget = ChatWidget::getDefault();
             }
         } catch (\Throwable $e) {
-            try {
-                Config::set('database.default', 'sqlite');
-                $widget = ChatWidget::getDefault();
-            } catch (\Throwable $e2) {
-                $widget = (object) [
-                    'id' => 1,
-                    'uuid' => 'default-widget',
-                    'name' => 'Main Website Chat Widget',
-                    'brand_color' => '#4f46e5',
-                    'title' => 'Live Support & Helpdesk',
-                    'subtitle' => 'Ask us anything! We typically reply instantly.',
-                    'bot_name' => 'AI Assistant',
-                    'avatar_url' => null,
-                    'launcher_icon' => 'chat',
-                    'position' => 'bottom-right',
-                    'pre_chat_form_enabled' => false,
-                    'pre_chat_fields' => [
-                        'name' => ['enabled' => true, 'required' => true, 'label' => 'Your Name'],
-                        'email' => ['enabled' => true, 'required' => true, 'label' => 'Email Address'],
-                        'phone' => ['enabled' => false, 'required' => false, 'label' => 'Phone Number'],
-                    ],
-                    'sound_enabled' => true,
-                    'offline_mode_enabled' => true,
-                    'offline_message' => "We're currently away! Leave a message with your email and our team will get back to you shortly.",
-                    'business_hours' => [
-                        'enabled' => false,
-                        'start' => '09:00',
-                        'end' => '18:00',
-                        'timezone' => 'UTC',
-                        'days' => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
-                    ],
-                    'is_active' => true,
-                ];
-            }
+            $widget = (object) [
+                'id' => 1,
+                'uuid' => 'default-widget',
+                'name' => 'Main Website Chat Widget',
+                'brand_color' => '#4f46e5',
+                'title' => 'Live Support & Helpdesk',
+                'subtitle' => 'Ask us anything! We typically reply instantly.',
+                'bot_name' => 'AI Assistant',
+                'avatar_url' => null,
+                'launcher_icon' => 'chat',
+                'position' => 'bottom-right',
+                'pre_chat_form_enabled' => false,
+                'pre_chat_fields' => [
+                    'name' => ['enabled' => true, 'required' => true, 'label' => 'Your Name'],
+                    'email' => ['enabled' => true, 'required' => true, 'label' => 'Email Address'],
+                    'phone' => ['enabled' => false, 'required' => false, 'label' => 'Phone Number'],
+                ],
+                'sound_enabled' => true,
+                'offline_mode_enabled' => true,
+                'offline_message' => "We're currently away! Leave a message with your email and our team will get back to you shortly.",
+                'business_hours' => [
+                    'enabled' => false,
+                    'start' => '09:00',
+                    'end' => '18:00',
+                    'timezone' => 'UTC',
+                    'days' => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+                ],
+                'is_active' => true,
+            ];
         }
 
         return response()->json([

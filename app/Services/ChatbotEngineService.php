@@ -297,7 +297,7 @@ class ChatbotEngineService
     {
         $widget = $conversation->widget;
         $botName = $widget->bot_name ?: 'AI Assistant';
-        $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
+        $apiKey = config('services.gemini.api_key');
         if (! $apiKey) {
             ChatMessage::create([
                 'conversation_id' => $conversation->id,
@@ -312,7 +312,7 @@ class ChatbotEngineService
         }
 
         $modelsToTry = array_values(array_filter(array_unique([
-            config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash',
+            config('services.gemini.model') ?: 'gemini-2.5-flash',
             'gemini-2.5-flash',
             'gemini-2.0-flash',
         ])));
@@ -342,7 +342,9 @@ Your Reply:";
 
         foreach ($modelsToTry as $model) {
             try {
-                $response = Http::timeout(8)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                $response = Http::timeout(8)->withHeaders([
+                    'x-goog-api-key' => $apiKey,
+                ])->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                     'contents' => [
                         ['parts' => [['text' => $prompt]]],
                     ],

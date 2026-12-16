@@ -92,10 +92,12 @@ class TeamController extends Controller
             : Str::random(12);
 
         $phone = ! empty($validated['phone']) ? trim($validated['phone']) : null;
-        if ($phone && ! str_starts_with($phone, '+') && ! str_starts_with($phone, '91')) {
+        if ($phone && ! str_starts_with($phone, '+')) {
             $digits = preg_replace('/[^0-9]/', '', $phone);
             if (strlen($digits) === 10) {
                 $phone = '+91 '.$digits;
+            } elseif (strlen($digits) === 12 && str_starts_with($digits, '91')) {
+                $phone = '+91 '.substr($digits, 2);
             }
         }
 
@@ -165,10 +167,12 @@ class TeamController extends Controller
 
         if (array_key_exists('phone', $validated)) {
             $phone = ! empty($validated['phone']) ? trim($validated['phone']) : null;
-            if ($phone && ! str_starts_with($phone, '+') && ! str_starts_with($phone, '91')) {
+            if ($phone && ! str_starts_with($phone, '+')) {
                 $digits = preg_replace('/[^0-9]/', '', $phone);
                 if (strlen($digits) === 10) {
                     $phone = '+91 '.$digits;
+                } elseif (strlen($digits) === 12 && str_starts_with($digits, '91')) {
+                    $phone = '+91 '.substr($digits, 2);
                 }
             }
             $user->phone = $phone;

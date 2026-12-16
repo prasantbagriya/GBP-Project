@@ -306,6 +306,45 @@ class ComprehensiveSecurityAuditTest extends TestCase
         ])->assertStatus(403);
     }
 
+    public function test_audit_hardening_verification_tokens_clear_cache_post_only_and_widget_xss(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin', 'status' => 'active']);
+        $member = User::factory()->create(['role' => 'member', 'assigned_wing' => 'Prince Hospital', 'status' => 'active']);
+
+        // 1. Google Search Console route must reject unconfigured arbitrary tokens (404) and accept configured ones (200)
+        config(['services.google.site_verification' => 'T5VaJ-WYl09aUADf0hGF4FmF3rh-wElz2QvzRcZT8rk']);
+        $this->get('/google_arbitrary_attacker_token.html')->assertStatus(404);
+        $this->get('/googleT5VaJ-WYl09aUADf0hGF4FmF3rh-wElz2QvzRcZT8rk.html')
+            ->assertStatus(200)
+            ->assertSee('google-site-verification: googleT5VaJ-WYl09aUADf0hGF4FmF3rh-wElz2QvzRcZT8rk.html');
+
+        // 2. /api/gbp/clear-cache must reject state-changing GET requests and accept authenticated Admin POST
+        $this->actingAs($admin)->getJson('/api/gbp/clear-cache')->assertStatus(405);
+        $this->actingAs($admin)->postJson('/api/gbp/clear-cache')->assertStatus(200);
+
+        // 3. MapRank campaign creation without location_name must still block unauthorized wing names
+        $this->actingAs($member)->postJson('/api/map-rank/campaigns', [
+            'business_name' => 'PCP Jaipur',
+            'keyword' => 'jee coaching',
+            'center_lat' => 26.9124,
+            'center_lng' => 75.7873,
+            'grid_size' => 5,
+            'radius_km' => 5,
+        ])->assertStatus(403);
+
+        // 4. Chat widget creation must validate brand_color against CSS injection
+        $this->actingAs($admin)->postJson('/api/chat/admin/widgets', [
+            'name' => 'Malicious',
+            'title' => 'Support',
+            'brand_color' => '#fff;}body{display:none;}',
+        ])->assertStatus(422);
+
+        // 5. Chat widget preview must safely JS-encode page_url backslashes/quotes
+        $preview = $this->get('/chat/preview?page_url='.urlencode("https://example.com/?q=test\\';alert(1);//"));
+        $preview->assertStatus(200);
+        $this->assertStringNotContainsString("var pageUrl = 'https://example.com/?q=test\\';", $preview->getContent());
+    }
+
     public function test_csrf_protection_is_enforced_on_authenticated_api_routes(): void
     {
         $middleware = app(ValidateCsrfToken::class);

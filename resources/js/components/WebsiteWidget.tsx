@@ -59,19 +59,22 @@ export const WebsiteWidget: React.FC<WebsiteWidgetProps> = ({
     return `${origin}/widget/preview?${params.toString()}`;
   }, [origin, selectedLocParam, theme, layout, minRating, hideHeader, title, subtitle]);
 
+  const escapeAttr = (value: string): string =>
+    value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
   const scriptCode = useMemo(() => {
     const effectiveHeight = layout === 'badge' ? (parseInt(widgetHeight, 10) > 260 ? '220' : widgetHeight) : widgetHeight;
     return `<!-- Google Reviews Live Widget -->
 <div id="google-reviews-widget" 
-     data-location="${selectedLocParam}" 
-     data-theme="${theme}" 
-     data-layout="${layout}" 
-     data-height="${effectiveHeight}px" 
+     data-location="${escapeAttr(selectedLocParam)}" 
+     data-theme="${escapeAttr(theme)}" 
+     data-layout="${escapeAttr(layout)}" 
+     data-height="${escapeAttr(effectiveHeight)}px" 
      data-min-rating="${minRating}" 
-     data-title="${title}"
-     data-subtitle="${subtitle}"
+     data-title="${escapeAttr(title)}"
+     data-subtitle="${escapeAttr(subtitle)}"
      data-hide-header="${hideHeader}"></div>
-<script src="${origin}/embed/reviews.js" async defer></script>`;
+<script src="${escapeAttr(origin)}/embed/reviews.js" async defer></script>`;
   }, [origin, selectedLocParam, theme, layout, widgetHeight, minRating, hideHeader, title, subtitle]);
 
   const iframeCode = useMemo(() => {

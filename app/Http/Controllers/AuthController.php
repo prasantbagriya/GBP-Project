@@ -385,6 +385,13 @@ class AuthController extends Controller
         $enteredOtp = trim($validated['otp']);
         $newPassword = $validated['password'];
 
+        if ($input === '') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please provide your registered email or mobile number.',
+            ], 422);
+        }
+
         // Look up user
         $user = null;
         if (str_contains($input, '@')) {
@@ -420,9 +427,13 @@ class AuthController extends Controller
         }
 
         // Check OTP from user id cache or identifier cache
-        $cachedOtp = Cache::get('pwd_reset_otp_user_'.$user->id)
-            ?? Cache::get('pwd_reset_otp_'.strtolower($user->email))
-            ?? Cache::get('pwd_reset_otp_'.strtolower($input));
+        $cachedOtp = Cache::get('pwd_reset_otp_user_'.$user->id);
+        if (! $cachedOtp && ! empty($user->email)) {
+            $cachedOtp = Cache::get('pwd_reset_otp_'.strtolower((string) $user->email));
+        }
+        if (! $cachedOtp && $input !== '') {
+            $cachedOtp = Cache::get('pwd_reset_otp_'.strtolower($input));
+        }
 
         if (! $cachedOtp && ! empty($user->phone)) {
             $cleanPhone = preg_replace('/[^0-9]/', '', $user->phone);
@@ -438,7 +449,9 @@ class AuthController extends Controller
 
             if ($attempts >= 5) {
                 Cache::forget('pwd_reset_otp_user_'.$user->id);
-                Cache::forget('pwd_reset_otp_'.strtolower($user->email));
+                if (! empty($user->email)) {
+                    Cache::forget('pwd_reset_otp_'.strtolower((string) $user->email));
+                }
                 Cache::forget('pwd_reset_otp_'.strtolower($input));
                 if (! empty($user->phone)) {
                     Cache::forget('pwd_reset_otp_'.preg_replace('/[^0-9]/', '', $user->phone));
@@ -466,7 +479,9 @@ class AuthController extends Controller
 
         // Clear OTP & login lockout caches
         Cache::forget('pwd_reset_otp_user_'.$user->id);
-        Cache::forget('pwd_reset_otp_'.strtolower($user->email));
+        if (! empty($user->email)) {
+            Cache::forget('pwd_reset_otp_'.strtolower((string) $user->email));
+        }
         Cache::forget('pwd_reset_otp_'.strtolower($input));
         if (! empty($user->phone)) {
             Cache::forget('pwd_reset_otp_'.preg_replace('/[^0-9]/', '', $user->phone));

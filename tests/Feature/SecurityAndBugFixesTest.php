@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -284,6 +285,8 @@ class SecurityAndBugFixesTest extends TestCase
 
     public function test_artisan_command_gbp_auto_reply_runs_successfully(): void
     {
+        Auth::logout();
+
         Cache::forever('gbp_persistent_google_token', [
             'access_token' => 'ya29.test-access-token',
             'refresh_token' => '1//test-refresh-token',
@@ -302,9 +305,10 @@ class SecurityAndBugFixesTest extends TestCase
             ],
         ]);
 
-        // Disabled by default
+        // Disabled by default (must still resolve system token without active HTTP session)
         $exitCode = Artisan::call('gbp:auto-reply');
         $this->assertEquals(0, $exitCode);
+        $this->assertStringNotContainsString('No saved Google Business Profiles found', Artisan::output());
     }
 
     public function test_extract_post_from_link_extracts_full_caption_and_ignores_truncated_og_description(): void

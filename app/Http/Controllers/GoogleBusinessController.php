@@ -27,6 +27,13 @@ class GoogleBusinessController extends Controller
 {
     protected Client $client;
 
+    protected bool $allowConsoleSystemToken = false;
+
+    public function setConsoleSystemAccess(bool $allowed = true): void
+    {
+        $this->allowConsoleSystemToken = $allowed;
+    }
+
     public function __construct()
     {
         $this->client = new Client;
@@ -95,8 +102,8 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        // 3. Persist system-wide token only for authenticated admins so team members can access synced GBP data
-        if (Auth::check() && Auth::user()->isAdmin()) {
+        // 3. Persist system-wide token only for authenticated admins (or active console refresh) so team members can access synced GBP data
+        if ((Auth::check() && Auth::user()->isAdmin()) || $this->allowConsoleSystemToken) {
             try {
                 Cache::forever('gbp_system_google_token', $token);
                 Cache::forever('gbp_persistent_google_token', $token);
@@ -262,12 +269,14 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        // 4. Authenticated team members & co-admins inherit the active connected GBP system token (cleared on Disconnect)
-        if (Auth::check()) {
+        // 4. Authenticated team members, co-admins, and console commands inherit the active connected GBP system token (cleared on Disconnect)
+        $canUseConsoleSystemToken = $this->allowConsoleSystemToken
+            || (PHP_SAPI === 'cli' && ! app()->runningUnitTests());
+        if (Auth::check() || $canUseConsoleSystemToken) {
             $systemToken = Cache::get('gbp_system_google_token')
                 ?? $this->getServerData('gbp_system_google_token');
 
-            if (! $systemToken && Auth::user()->isAdmin()) {
+            if (! $systemToken && ($canUseConsoleSystemToken || Auth::user()?->isAdmin())) {
                 $systemToken = Cache::get('gbp_persistent_google_token')
                     ?? $this->getServerData('gbp_persistent_google_token');
             }
@@ -1191,7 +1200,9 @@ class GoogleBusinessController extends Controller
 
             return response()->json(['url' => $this->client->createAuthUrl()]);
         } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
+            Log::error('Google getAuthUrl error: '.$e->getMessage());
+
+            return response()->json(['error' => 'Failed to generate Google authentication URL.'], 500);
         }
     }
 
@@ -1281,7 +1292,9 @@ class GoogleBusinessController extends Controller
                 'userEmail' => $token['user_email'] ?? null,
             ]);
         } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
+            Log::error('Google OAuth exchangeCode error: '.$e->getMessage());
+
+            return response()->json(['error' => 'Failed to exchange Google authorization code.'], 500);
         }
     }
 
@@ -2302,7 +2315,9 @@ class GoogleBusinessController extends Controller
 
             return response()->json(['success' => $response->successful()]);
         } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
+            Log::error('Google deleteReply error: '.$e->getMessage());
+
+            return response()->json(['error' => 'Failed to delete review reply on Google Business Profile.'], 500);
         }
     }
 
@@ -2506,7 +2521,9 @@ class GoogleBusinessController extends Controller
         if (! empty($apiKey)) {
             foreach ($modelsToTry as $model) {
                 try {
-                    $response = Http::timeout(8)->connectTimeout(3)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                    $response = Http::timeout(8)->connectTimeout(3)->withHeaders([
+                        'x-goog-api-key' => $apiKey,
+                    ])->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                         'contents' => [
                             ['parts' => [['text' => $prompt]]],
                         ],
@@ -3163,7 +3180,7 @@ class GoogleBusinessController extends Controller
                 ];
             } elseif (! empty($callToAction['url'])) {
                 $ctaUrl = trim($callToAction['url']);
-                if (filter_var($ctaUrl, FILTER_VALIDATE_URL)) {
+                if (filter_var($ctaUrl, FILTER_VALIDATE_URL) && preg_match('#^https?://#i', $ctaUrl) === 1) {
                     $payload['callToAction'] = [
                         'actionType' => $ctaType,
                         'url' => $ctaUrl,
@@ -3285,7 +3302,7 @@ class GoogleBusinessController extends Controller
         } catch (\Exception $e) {
             Log::error('Exception in createPost: '.$e->getMessage(), ['trace' => $e->getTraceAsString()]);
 
-            return response()->json(['error' => $e->getMessage()], 500);
+            return response()->json(['error' => 'Server error while publishing post.'], 500);
         }
     }
 
@@ -3347,7 +3364,7 @@ class GoogleBusinessController extends Controller
                 $updateMaskFields[] = 'callToAction';
             } elseif (! empty($callToAction['url'])) {
                 $ctaUrl = trim($callToAction['url']);
-                if (filter_var($ctaUrl, FILTER_VALIDATE_URL)) {
+                if (filter_var($ctaUrl, FILTER_VALIDATE_URL) && preg_match('#^https?://#i', $ctaUrl) === 1) {
                     $payload['callToAction'] = [
                         'actionType' => $ctaType,
                         'url' => $ctaUrl,
@@ -3713,7 +3730,7 @@ class GoogleBusinessController extends Controller
 
             $expireTime = time() - ($hours * 3600);
             foreach (File::files($dir) as $file) {
-                if ($file->getFilename() === '.gitignore') {
+                if (in_array($file->getFilename(), ['.gitignore', '.htaccess'], true)) {
                     continue;
                 }
 
@@ -3776,7 +3793,11 @@ class GoogleBusinessController extends Controller
             if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
                 return false;
             }
-            if (str_starts_with($ip, '127.') || str_starts_with($ip, '169.254.') || str_starts_with($ip, '0.') || $ip === '::1') {
+            if (str_starts_with($ip, '127.') || str_starts_with($ip, '169.254.') || str_starts_with($ip, '0.') || $ip === '::1' || $ip === '::') {
+                return false;
+            }
+            $long = ip2long($ip);
+            if ($long !== false && $long >= ip2long('100.64.0.0') && $long <= ip2long('100.127.255.255')) {
                 return false;
             }
         }
@@ -3958,7 +3979,7 @@ class GoogleBusinessController extends Controller
             Log::error('Error in uploadPostImage: '.$e->getMessage()."\n".$e->getTraceAsString());
 
             return response()->json([
-                'error' => 'Server error uploading image: '.$e->getMessage(),
+                'error' => 'Server error uploading image. Please check image format and size.',
             ], 500);
         } finally {
             if ($tempFile && file_exists($tempFile)) {
@@ -4001,8 +4022,8 @@ class GoogleBusinessController extends Controller
      */
     public function extractPostFromLink(Request $request)
     {
-        if (! Auth::check()) {
-            return response()->json(['error' => 'Unauthenticated.'], 401);
+        if ($denied = $this->authorizeLocationAccess($request->input('locationName'), false)) {
+            return $denied;
         }
 
         $raw = trim((string) $request->input('content', ''));
@@ -4263,7 +4284,7 @@ class GoogleBusinessController extends Controller
                         'Accept' => 'image/*',
                     ])->timeout(10)->get($downloadUrl);
 
-                    if ($imgResponse->successful() && ! empty($imgResponse->body())) {
+                    if ($imgResponse->successful() && ! empty($imgResponse->body()) && strlen($imgResponse->body()) <= 15 * 1024 * 1024) {
                         $dir = public_path('uploads/posts');
                         if (! File::exists($dir)) {
                             File::makeDirectory($dir, 0755, true, true);
@@ -4272,11 +4293,17 @@ class GoogleBusinessController extends Controller
                         $tempFile = tempnam(sys_get_temp_dir(), 'ext_img_');
                         file_put_contents($tempFile, $imgResponse->body());
 
-                        $uniqueId = 'post_'.uniqid().'_'.time();
-                        $jpgFilename = $uniqueId.'.jpg';
+                        $allowedImgTypes = [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_GIF, IMAGETYPE_WEBP, IMAGETYPE_BMP];
+                        if (defined('IMAGETYPE_AVIF')) {
+                            $allowedImgTypes[] = IMAGETYPE_AVIF;
+                        }
+                        $imgCheck = @getimagesize($tempFile);
+                        $converted = false;
+                        $jpgFilename = 'post_'.uniqid().'_'.time().'.jpg';
                         $jpgPath = $dir.DIRECTORY_SEPARATOR.$jpgFilename;
-
-                        $converted = $this->convertAndSaveAsJpg($tempFile, $jpgPath, 1600, 92);
+                        if ($imgCheck && in_array($imgCheck[2] ?? 0, $allowedImgTypes, true)) {
+                            $converted = $this->convertAndSaveAsJpg($tempFile, $jpgPath, 1600, 92);
+                        }
                         @unlink($tempFile);
 
                         if ($converted) {
@@ -4295,6 +4322,7 @@ class GoogleBusinessController extends Controller
         $rewrittenCaption = null;
         if ($request->boolean('aiRewrite') && ! empty($extractedCaption)) {
             $aiReq = new Request([
+                'locationName' => $request->input('locationName'),
                 'businessName' => $businessName,
                 'existingText' => $extractedCaption,
                 'mediaUrl' => $extractedPhotoUrl ?: '',
@@ -4460,7 +4488,9 @@ class GoogleBusinessController extends Controller
         if (! empty($apiKey)) {
             foreach ($modelsToTry as $model) {
                 try {
-                    $response = Http::timeout(8)->connectTimeout(3)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                    $response = Http::timeout(8)->connectTimeout(3)->withHeaders([
+                        'x-goog-api-key' => $apiKey,
+                    ])->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                         'contents' => [['parts' => [['text' => $prompt]]]],
                         'generationConfig' => [
                             'temperature' => 0.8,
@@ -4675,7 +4705,9 @@ class GoogleBusinessController extends Controller
                 'error' => $patchRes->json('error.message', 'Failed to save service on Google Business Profile'),
             ], $patchRes->status());
         } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
+            Log::error('Google createService error: '.$e->getMessage());
+
+            return response()->json(['error' => 'Failed to save service on Google Business Profile.'], 500);
         }
     }
 
@@ -4761,7 +4793,9 @@ class GoogleBusinessController extends Controller
 
             return response()->json(['success' => true]);
         } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
+            Log::error('Google deleteService error: '.$e->getMessage());
+
+            return response()->json(['error' => 'Failed to delete service on Google Business Profile.'], 500);
         }
     }
 
@@ -4833,7 +4867,9 @@ class GoogleBusinessController extends Controller
                 'error' => $response->json('error.message', 'Google Sheets rejected write request. Check spreadsheet permissions.'),
             ], $response->status());
         } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
+            Log::error('Google syncSheets error: '.$e->getMessage());
+
+            return response()->json(['error' => 'Failed to export rows to Google Sheets.'], 500);
         }
     }
 
@@ -4973,7 +5009,9 @@ class GoogleBusinessController extends Controller
                 'error' => $response->json('error.message', 'Google Sheets rejected creation request. Check Google account permissions.'),
             ], $response->status());
         } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
+            Log::error('Google createOrLinkSheet error: '.$e->getMessage());
+
+            return response()->json(['error' => 'Failed to create or link Google Sheet.'], 500);
         }
     }
 
@@ -5145,7 +5183,9 @@ class GoogleBusinessController extends Controller
                 'error' => $response->json('error.message', 'Google failed to update store hours'),
             ], $response->status());
         } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
+            Log::error('Google updateHours error: '.$e->getMessage());
+
+            return response()->json(['error' => 'Failed to update store hours on Google Business Profile.'], 500);
         }
     }
 
@@ -5370,7 +5410,9 @@ class GoogleBusinessController extends Controller
 
             foreach ($modelsToTry as $model) {
                 try {
-                    $response = Http::timeout(15)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                    $response = Http::timeout(15)->withHeaders([
+                        'x-goog-api-key' => $apiKey,
+                    ])->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                         'contents' => [
                             ['parts' => [['text' => $prompt]]],
                         ],
@@ -6938,8 +6980,8 @@ class GoogleBusinessController extends Controller
                     'title' => trim((string) $request->query('title', 'Google Customer Reviews')) ?: 'Google Customer Reviews',
                     'subtitle' => trim((string) $request->query('subtitle', '')) ?: 'Verified customer feedback',
                     'averageRating' => 5.0,
-                    'totalReviewCount' => 0,
-                    'writeReviewUrl' => 'https://search.google.com/local/writereview',
+                    'totalReviews' => 0,
+                    'reviewLink' => 'https://search.google.com/local/writereview',
                 ],
                 'reviews' => [],
                 'theme' => $theme,
@@ -7864,17 +7906,56 @@ class GoogleBusinessController extends Controller
 
         $reviewsList = [];
         $starDist = [5 => 0, 4 => 0, 3 => 0, 2 => 0, 1 => 0];
-        $sqlReviews = DB::table('google_reviews')
+        $sqlQuery = DB::table('google_reviews')
             ->whereDate('create_time', '>=', $fromDate)
             ->whereDate('create_time', '<=', $toDate)
-            ->orderByDesc('create_time')
-            ->limit(250)
-            ->get();
+            ->orderByDesc('create_time');
+
+        if ($locationFilter !== '' && $locationFilter !== 'all') {
+            $filterKeys = [$locationFilter];
+            foreach ($profiles as $p) {
+                if (! empty($p['v4Name'])) {
+                    $filterKeys[] = $p['v4Name'];
+                }
+            }
+            $filterCleanId = preg_replace('#^(?:accounts/[^/]+/locations/|locations/)#', '', $locationFilter);
+            $sqlQuery->where(function ($q) use ($filterKeys, $filterCleanId): void {
+                $q->whereIn('location_name', $filterKeys)
+                    ->orWhereIn('v4_name', $filterKeys);
+                if ($filterCleanId !== '') {
+                    $q->orWhere('location_name', 'like', '%/locations/'.$filterCleanId)
+                        ->orWhere('location_name', 'locations/'.$filterCleanId)
+                        ->orWhere('v4_name', 'like', '%/locations/'.$filterCleanId);
+                }
+            });
+        } elseif (! $user->isAdmin()) {
+            $allowedKeys = array_keys($allowedTitlesByLoc);
+            if (empty($allowedKeys)) {
+                $sqlQuery->whereRaw('1 = 0');
+            } else {
+                $sqlQuery->where(function ($q) use ($allowedKeys): void {
+                    $q->whereIn('location_name', $allowedKeys)
+                        ->orWhereIn('v4_name', $allowedKeys);
+                });
+            }
+        }
+
+        $sqlReviews = $sqlQuery->limit(250)->get();
 
         foreach ($sqlReviews as $rev) {
             $locName = (string) $rev->location_name;
             $v4 = (string) ($rev->v4_name ?? '');
             $matchedTitle = $allowedTitlesByLoc[$locName] ?? ($allowedTitlesByLoc[$v4] ?? null);
+            if ($matchedTitle === null) {
+                $cleanLocId = preg_replace('#^(?:accounts/[^/]+/locations/|locations/)#', '', $locName);
+                foreach ($profiles as $p) {
+                    $pClean = preg_replace('#^(?:accounts/[^/]+/locations/|locations/)#', '', (string) $p['id']);
+                    if ($cleanLocId !== '' && $cleanLocId === $pClean) {
+                        $matchedTitle = $p['title'];
+                        break;
+                    }
+                }
+            }
             if ($matchedTitle === null) {
                 // Check authorization directly if location key format differs
                 $resolvedTitle = $this->resolveLocationTitleForAuth($locName);

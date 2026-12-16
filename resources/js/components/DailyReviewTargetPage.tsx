@@ -178,32 +178,6 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   // Notice Banner Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Report Mode: Morning (Subah Kickoff) vs Evening (Shaam EOD Sync)
-  // Auto-activates evening report if current time >= 18:30 (6:30 PM)
-  const isEveningTime = (): boolean => {
-    const now = new Date();
-    const hours = now.getHours();
-    const mins = now.getMinutes();
-    return (hours > 18 || (hours === 18 && mins >= 30));
-  };
-
-  const isEveningTimeNow = useMemo(() => isEveningTime(), []);
-  const [reportMode, setReportMode] = useState<'morning' | 'evening' | 'shortfall'>(() => {
-    return isEveningTime() ? 'evening' : 'morning';
-  });
-
-  // Custom Notes for Morning and Evening
-  const [customMorningNote, setCustomMorningNote] = useState(
-    'All counselors and branch staff please ensure today\'s review targets are met.'
-  );
-  const [customEveningNote, setCustomEveningNote] = useState(
-    'Branch heads please review today\'s completion status. Shortfalls will rebalance into upcoming days.'
-  );
-
-  // WhatsApp Options
-  const [whatsappPhone, setWhatsappPhone] = useState('');
-  const [copiedMsg, setCopiedMsg] = useState(false);
-
   // Helper: check if a day is completed or past (LOCKED)
   // "monday vale me complete hone ke bad me refresh karte monday me change nahi hoga, week complete hone ke bad me hi us per kam hoga"
   const isDayCompletedOrPast = (dayIdx: number, conf?: ProfileTargetConfig): boolean => {
@@ -1019,22 +993,6 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   const cleanStaffDisplayName = (name: string): string =>
     name.replace(/\s*\([^)]*\)\s*$/, '').trim() || name;
 
-  // Helper to format staff names for a profile
-  const getStaffTagForProfile = (profileId: string, idx: number): string => {
-    const conf = targetsMap[profileId];
-    if (conf?.hasCustomAssignment && (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0)) {
-      return '@All Branch Staff';
-    }
-    if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
-      const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
-      if (assigned.length > 0) {
-        return assigned.map(m => `@${cleanStaffDisplayName(m.name)}`).join(', ');
-      }
-    }
-    const fallbackMember = members[idx % Math.max(1, members.length)];
-    return fallbackMember ? `@${cleanStaffDisplayName(fallbackMember.name)}` : '@All Branch Staff';
-  };
-
   // Helper to format bracketed staff names e.g. "(Member Name)" respecting custom assignments
   const getStaffBracketForProfile = (profileId: string, profileTitle: string): string => {
     const conf = targetsMap[profileId];
@@ -1077,283 +1035,6 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     return getAssignedStaffPhone(profileTitle);
   };
 
-  // ================= 1. SUBAH (MORNING) TARGET KICKOFF REPORT =================
-  const morningWhatsAppMessage = useMemo(() => {
-    const selectedDayDate = getDayDate(activeViewDayIdx);
-    const dateFormatted = selectedDayDate.toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' });
-    const dayName = DAY_NAMES[activeViewDayIdx].en;
-    const isToday = activeViewDayIdx === currentDayIndex && weekOffset === 0;
-
-    let lines: string[] = [];
-    lines.push('*Daily Google Business Profile Report — Morning Targets*');
-    lines.push(`Date: ${dateFormatted} | Day: ${dayName}${isToday ? ' (Today)' : ''}`);
-    lines.push(`🎯 Total Target: ${todayAggregateStats.combinedTarget} Reviews`);
-    lines.push('------------------------------------');
-    lines.push('');
-
-    if (activeProfiles.length === 0) {
-      lines.push('_(No profiles selected)_');
-    }
-
-    activeProfiles.forEach((p, idx) => {
-      const conf = targetsMap[p.id];
-      const targetForDay = conf?.dailyTargets[activeViewDayIdx] ?? 5;
-      const staffTag = getStaffTagForProfile(p.id, idx);
-      const staffBracket = getStaffBracketForProfile(p.id, p.title);
-      const staffPhone = getStaffPhoneForProfile(p.id, p.title);
-
-      lines.push(`📍 ${idx + 1}. *${p.title}*${staffBracket ? ` ${staffBracket}` : ''}`);
-      if (staffPhone) {
-        lines.push(`📞 Phone: ${staffPhone}`);
-      }
-      lines.push(`🎯 Target: ${targetForDay} Reviews`);
-      lines.push(`Average Rating: ${p.averageRating}`);
-      lines.push(`Current Total: ${p.totalReviews} Reviews`);
-      lines.push('');
-    });
-
-    if (activeProfiles.length > 0) {
-      lines.push('------------------------------------');
-      lines.push('*Overall Summary:*');
-      lines.push(`Total Profiles: ${todayAggregateStats.totalProfiles}`);
-      lines.push(`Total Target: ${todayAggregateStats.combinedTarget} Reviews`);
-      lines.push('');
-    }
-
-    if (customMorningNote.trim()) {
-      lines.push(`*Note:* ${customMorningNote.trim()}`);
-      lines.push('');
-    }
-
-    return lines.join('\n');
-  }, [
-    activeViewDayIdx,
-    activeProfiles,
-    targetsMap,
-    todayAggregateStats,
-    members,
-    customMorningNote,
-    weekInfo,
-    currentDayIndex,
-    weekOffset
-  ]);
-
-  // ================= 2. SHAAM (EVENING) TARGET EOD REPORT =================
-  const eveningWhatsAppMessage = useMemo(() => {
-    const selectedDayDate = getDayDate(activeViewDayIdx);
-    const dateFormatted = selectedDayDate.toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' });
-    const dayName = DAY_NAMES[activeViewDayIdx].en;
-    const isToday = activeViewDayIdx === currentDayIndex && weekOffset === 0;
-
-    let lines: string[] = [];
-    lines.push('*Daily Google Business Profile Report*');
-    lines.push(`Date: ${dateFormatted} | Day: ${dayName}${isToday ? ' (Today)' : ''}`);
-    lines.push('------------------------------------');
-    lines.push('');
-
-    if (activeProfiles.length === 0) {
-      lines.push('_(No profiles selected)_');
-    }
-
-    activeProfiles.forEach((p, idx) => {
-      const conf = targetsMap[p.id];
-      const targetForDay = conf?.dailyTargets[activeViewDayIdx] ?? 5;
-      const effectiveToday = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
-      const deliveredCount = conf?.isVerified[activeViewDayIdx] 
-        ? (conf.verifiedReviews[activeViewDayIdx] ?? 0) 
-        : (isToday ? (conf?.verifiedReviews?.[activeViewDayIdx] || effectiveToday) : (conf?.verifiedReviews?.[activeViewDayIdx] ?? 0));
-      const diff = deliveredCount - targetForDay;
-      const staffTag = getStaffTagForProfile(p.id, idx);
-      const staffBracket = getStaffBracketForProfile(p.id, p.title);
-      const staffPhone = getStaffPhoneForProfile(p.id, p.title);
-
-      lines.push(`📍 ${idx + 1}. *${p.title}*${staffBracket ? ` ${staffBracket}` : ''}`);
-      if (staffPhone) {
-        lines.push(`📞 Phone: ${staffPhone}`);
-      }
-      const shortfall = Math.max(0, targetForDay - deliveredCount);
-      const statusText = shortfall > 0 ? `⚠️ Shortfall: ${shortfall}` : '✅ Target Met';
-      lines.push(`🎯 Target: ${targetForDay} | Delivered: ${deliveredCount} | ${statusText}`);
-      lines.push(`New Reviews ${isToday ? 'Today' : `(${dayName})`}: ${deliveredCount}`);
-      lines.push(`Average Rating: ${p.averageRating}`);
-      if (isToday) {
-        lines.push(`Yesterday: ${p.beforeTodayReviews} ➔ Today: ${p.totalReviews}`);
-      } else {
-        lines.push(`Total Reviews: ${p.totalReviews}`);
-      }
-      lines.push('');
-    });
-
-    if (activeProfiles.length > 0) {
-      lines.push('------------------------------------');
-      lines.push('*Overall Summary:*');
-      lines.push(`Total Profiles: ${todayAggregateStats.totalProfiles}`);
-      lines.push(`🎯 Target Reviews: ${todayAggregateStats.combinedTarget} | Delivered: ${todayAggregateStats.combinedDelivered} (${todayAggregateStats.successPct}% Target Met)`);
-      lines.push(`New Reviews ${isToday ? 'Today' : `(${dayName})`}: +${todayAggregateStats.combinedDelivered}`);
-      const combinedTotal = activeProfiles.reduce((sum, p) => sum + (Number(p.totalReviews) || 0), 0);
-      lines.push(`Combined Total Reviews: ${combinedTotal}`);
-      const ratingSum = activeProfiles.reduce((sum, p) => sum + (Number(p.averageRating) || 0), 0);
-      const avgRating = activeProfiles.length > 0 ? (ratingSum / activeProfiles.length).toFixed(1) : '5.0';
-      lines.push(`Average Rating: ${avgRating}`);
-      lines.push('');
-    }
-
-    if (customEveningNote.trim()) {
-      lines.push(`*Note:* ${customEveningNote.trim()}`);
-      lines.push('');
-    }
-
-    return lines.join('\n');
-  }, [
-    activeViewDayIdx,
-    activeProfiles,
-    targetsMap,
-    todayAggregateStats,
-    members,
-    customEveningNote,
-    weekInfo,
-    currentDayIndex,
-    weekOffset
-  ]);
-
-  // ================= 3. PENDING / SHORTFALL WHATSAPP REPORT =================
-  const shortfallWhatsAppMessage = useMemo(() => {
-    const selectedDayDate = getDayDate(activeViewDayIdx);
-    const dateFormatted = selectedDayDate.toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' });
-    const dayName = DAY_NAMES[activeViewDayIdx].en;
-    const isToday = activeViewDayIdx === currentDayIndex && weekOffset === 0;
-
-    const pendingItems = activeProfiles
-      .map((p, idx) => {
-        const conf = targetsMap[p.id];
-        const targetForDay = conf?.dailyTargets[activeViewDayIdx] ?? 5;
-        const effectiveToday = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
-        const deliveredCount = conf?.isVerified[activeViewDayIdx]
-          ? (conf.verifiedReviews[activeViewDayIdx] ?? 0)
-          : (isToday ? (conf?.verifiedReviews?.[activeViewDayIdx] || effectiveToday) : (conf?.verifiedReviews?.[activeViewDayIdx] ?? 0));
-        const shortfall = Math.max(0, targetForDay - deliveredCount);
-        return {
-          p,
-          idx,
-          targetForDay,
-          deliveredCount,
-          shortfall,
-          staffTag: getStaffTagForProfile(p.id, idx),
-          staffBracket: getStaffBracketForProfile(p.id, p.title),
-          staffPhone: getStaffPhoneForProfile(p.id, p.title),
-        };
-      })
-      .filter(item => item.shortfall > 0);
-
-    const lines: string[] = [];
-    lines.push('*Daily GBP Review Shortfall / Pending Report*');
-    lines.push(`Date: ${dateFormatted} | Day: ${dayName}${isToday ? ' (Today)' : ''}`);
-    lines.push('------------------------------------');
-    lines.push('');
-
-    if (activeProfiles.length === 0) {
-      lines.push('_(No profiles selected)_');
-    } else if (pendingItems.length === 0) {
-      lines.push(`🎉 All ${activeProfiles.length} profiles have completed ${isToday ? "today's" : `${dayName}'s`} daily review target!`);
-    } else {
-      let totalTarget = 0;
-      let totalDelivered = 0;
-      let totalShortfall = 0;
-
-      pendingItems.forEach((item, i) => {
-        totalTarget += item.targetForDay;
-        totalDelivered += item.deliveredCount;
-        totalShortfall += item.shortfall;
-
-        lines.push(`📍 ${i + 1}. *${item.p.title}*${item.staffBracket ? ` ${item.staffBracket}` : ''}`);
-        if (item.staffPhone) {
-          lines.push(`📞 Phone: ${item.staffPhone}`);
-        }
-        lines.push(`🎯 Daily Target: ${item.targetForDay} Reviews`);
-        lines.push(`✅ Delivered: ${item.deliveredCount} Reviews`);
-        lines.push(`⚠️ Pending / Shortfall: ${item.shortfall} Reviews`);
-        lines.push('');
-      });
-
-      lines.push('------------------------------------');
-      lines.push('*Pending Summary:*');
-      lines.push(`Pending Profiles: ${pendingItems.length} / ${activeProfiles.length}`);
-      lines.push(`Total Target: ${totalTarget} Reviews | Delivered: ${totalDelivered} Reviews`);
-      lines.push(`Total Remaining / Shortfall: ${totalShortfall} Reviews`);
-      lines.push('');
-    }
-
-    if (customEveningNote.trim()) {
-      lines.push(`*Note:* ${customEveningNote.trim()}`);
-      lines.push('');
-    }
-
-    return lines.join('\n');
-  }, [
-    activeViewDayIdx,
-    activeProfiles,
-    targetsMap,
-    members,
-    customEveningNote,
-    weekInfo,
-    currentDayIndex,
-    weekOffset
-  ]);
-
-  const activeWhatsAppMessage =
-    reportMode === 'morning'
-      ? morningWhatsAppMessage
-      : reportMode === 'shortfall'
-      ? shortfallWhatsAppMessage
-      : eveningWhatsAppMessage;
-
-  const handleCopyMessage = () => {
-    navigator.clipboard.writeText(activeWhatsAppMessage);
-    setCopiedMsg(true);
-    setTimeout(() => setCopiedMsg(false), 2500);
-  };
-
-  const handleSendWhatsApp = () => {
-    const encoded = encodeURIComponent(activeWhatsAppMessage);
-    const clean = whatsappPhone.replace(/[^0-9]/g, '');
-    const url = clean ? `https://wa.me/${clean}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
-    window.open(url, '_blank');
-  };
-
-  // Helper to render genuine bold and styled formatting in the preview box
-  // "bold vagera hai vo dikhna chahiye, star me nahi aana chahiye"
-  const renderWhatsAppPreview = (content: string) => {
-    if (!content) return null;
-    const lines = content.split('\n');
-    return lines.map((line, lIdx) => {
-      if (!line.trim()) {
-        return <div key={lIdx} className="h-2" />;
-      }
-      const parts = line.split(/(\*[^*\n]+\*)/g);
-      return (
-        <div key={lIdx} className="leading-snug">
-          {parts.map((part, pIdx) => {
-            if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-              return (
-                <strong key={pIdx} className="font-bold text-slate-900">
-                  {part.slice(1, -1)}
-                </strong>
-              );
-            }
-            if (part.startsWith('_') && part.endsWith('_') && part.length > 2) {
-              return (
-                <em key={pIdx} className="italic text-slate-600">
-                  {part.slice(1, -1)}
-                </em>
-              );
-            }
-            return <span key={pIdx}>{part}</span>;
-          })}
-        </div>
-      );
-    });
-  };
-
   // ================= EXPORT WEEKLY PDF REPORT =================
   const handleExportWeeklyPdf = () => {
     const printWindow = window.open('', '_blank', 'width=950,height=750');
@@ -1366,7 +1047,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       <!DOCTYPE html>
       <html>
       <head>
-        <title>GBP Consolidated Weekly Review Target & Delivery Report - ${weekInfo.formattedRange}</title>
+        <title>GBP Consolidated Weekly Review Target & Delivery Report - ${escapeHtml(weekInfo.formattedRange)}</title>
         <style>
           @page { size: A4 landscape; margin: 12mm; }
           body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 15px; font-size: 11px; }
@@ -1427,8 +1108,8 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
               <th>#</th>
               <th>Branch / Profile &amp; Assigned Staff</th>
               <th>Rating</th>
-              <th>Daily Target (${escapeHtml(DAY_NAMES[activeViewDayIdx].short)})</th>
-              <th>Delivered (${escapeHtml(DAY_NAMES[activeViewDayIdx].short)})</th>
+              <th>Daily Target (${escapeHtml(DAY_NAMES[activeViewDayIdx].en.slice(0, 3))})</th>
+              <th>Delivered (${escapeHtml(DAY_NAMES[activeViewDayIdx].en.slice(0, 3))})</th>
               <th>Mon</th>
               <th>Tue</th>
               <th>Wed</th>

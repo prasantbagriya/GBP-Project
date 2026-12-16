@@ -210,8 +210,13 @@
             border-radius: 18px;
             border-top-left-radius: 4px;
         }
+@php
+    $safeBrandColor = preg_match('/^#[0-9a-fA-F]{3,8}$/', (string) ($widget->brand_color ?? ''))
+        ? (string) $widget->brand_color
+        : '#171717';
+@endphp
         .coss-msg-group.visitor .coss-bubble {
-            background: {{ $widget->brand_color ?: '#171717' }};
+            background: {{ $safeBrandColor }};
             color: #ffffff;
             border-radius: 18px;
             border-top-right-radius: 4px;
@@ -545,7 +550,7 @@
     <!-- Coss UI Header -->
     <header class="coss-header">
         <div class="header-left">
-            <div class="coss-avatar" style="background: {{ $widget->brand_color ?: '#171717' }};">
+            <div class="coss-avatar" style="background: {{ $safeBrandColor }};">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <rect x="3" y="11" width="18" height="10" rx="2"></rect>
                     <circle cx="12" cy="5" r="2"></circle>
@@ -596,7 +601,7 @@
 
     <!-- Coss Bouncing Typing Indicator -->
     <div class="coss-typing-group" id="typing-ind">
-        <div class="coss-msg-avatar" style="background: {{ $widget->brand_color ?: '#171717' }};">
+        <div class="coss-msg-avatar" style="background: {{ $safeBrandColor }};">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="11" width="18" height="10" rx="2"></rect>
                 <circle cx="12" cy="5" r="2"></circle>
@@ -649,8 +654,8 @@
 
     <script>
         (function() {
-            var widgetId = '{{ $widget->uuid }}';
-            var pageUrl = '{{ $pageUrl }}' || window.location.href;
+            var widgetId = {!! \Illuminate\Support\Js::from((string) $widget->uuid) !!};
+            var pageUrl = {!! \Illuminate\Support\Js::from((string) $pageUrl) !!} || window.location.href;
             var visitorToken = localStorage.getItem('gbp_chat_visitor_token') || '';
             var conversationUuid = null;
             var lastMessageId = 0;
@@ -827,7 +832,7 @@
                         avatar.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>';
                     } else {
                         avatar.className = 'coss-msg-avatar';
-                        avatar.style.background = '{{ $widget->brand_color ?: '#171717' }}';
+                        avatar.style.background = {!! \Illuminate\Support\Js::from($safeBrandColor) !!};
                         avatar.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"></rect><circle cx="12" cy="5" r="2"></circle><path d="M12 7v4"></path></svg>';
                     }
                     group.appendChild(avatar);

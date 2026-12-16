@@ -463,13 +463,13 @@ class ChatAgentController extends Controller
             return $denied;
         }
 
-        $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
+        $apiKey = config('services.gemini.api_key');
         if (! $apiKey) {
             return response()->json(['error' => 'Gemini API key is not configured.'], 422);
         }
 
         $modelsToTry = array_values(array_filter(array_unique([
-            config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash',
+            config('services.gemini.model') ?: 'gemini-2.5-flash',
             'gemini-2.5-flash',
             'gemini-2.0-flash',
         ])));
@@ -498,7 +498,9 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
 
         foreach ($modelsToTry as $model) {
             try {
-                $response = Http::timeout(8)->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}", [
+                $response = Http::timeout(8)->withHeaders([
+                    'x-goog-api-key' => $apiKey,
+                ])->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                     'contents' => [
                         ['parts' => [['text' => $prompt]]],
                     ],
@@ -540,8 +542,10 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
             ], 429);
         }
 
+        Log::error('ChatAgentController generateAiReply failed: '.($lastErrorMessage ?: 'Unknown error'));
+
         return response()->json([
-            'error' => 'AI generation failed: '.($lastErrorMessage ?: 'Unknown error. Please try again.'),
+            'error' => 'AI reply generation is temporarily unavailable. Please try again shortly.',
         ], 500);
     }
 
@@ -550,6 +554,10 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
      */
     public function getCannedResponses(Request $request): JsonResponse
     {
+        if (! Auth::check()) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
         ChatCannedResponse::seedDefaults(Auth::id());
 
         $responses = ChatCannedResponse::query()
@@ -572,14 +580,15 @@ Draft Suggested Reply (Only the reply text, no extra markdown or quotes):";
             return response()->json(['error' => 'Unauthorized. Only Admins can manage canned responses.'], 403);
         }
 
-        $id = $request->input('id');
         $validated = $request->validate([
+            'id' => ['nullable', 'integer'],
             'shortcut' => ['required', 'string', 'max:50'],
             'title' => ['required', 'string', 'max:255'],
             'content' => ['required', 'string', 'max:3000'],
             'category' => ['nullable', 'string', 'max:50'],
         ]);
 
+        $id = $validated['id'] ?? null;
         $shortcut = trim($validated['shortcut']);
         if (! str_starts_with($shortcut, '/')) {
             $shortcut = '/'.$shortcut;
