@@ -2912,9 +2912,10 @@ export default function App() {
                   <button 
                     onClick={() => setActiveTab('reviewTargets')}
                     className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    title="Open Target Planner"
                   >
                     <Target className="w-4 h-4 shrink-0" />
-                    <span>Daily Targets</span>
+                    <span>Open Target Planner</span>
                   </button>
                   <button 
                     onClick={() => setActiveTab('whatsappReport')}
