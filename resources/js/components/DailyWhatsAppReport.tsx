@@ -113,6 +113,8 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [showNetDifference, setShowNetDifference] = useState(false);
   const [includePhone, setIncludePhone] = useState(true);
   const [boldProfileNames, setBoldProfileNames] = useState(true);
+  const [reportPresetMode, setReportPresetMode] = useState<'growth' | 'morning' | 'evening' | 'shortfall'>('growth');
+  const [includeDailyTargets, setIncludeDailyTargets] = useState(false);
   const [sortBy, setSortBy] = useState<'rating_asc' | 'rating_desc' | 'growth_desc' | 'reviews_desc'>('rating_asc');
 
   // Baseline edit state
@@ -131,7 +133,19 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     } catch {}
     return [];
   });
-  const [targetsMap, setTargetsMap] = useState<Record<string, { assignedMemberIds?: string[]; hasCustomAssignment?: boolean }>>({});
+  const [targetsMap, setTargetsMap] = useState<Record<string, {
+    weeklyTarget?: number;
+    dailyTargets?: number[];
+    verifiedReviews?: number[];
+    isVerified?: boolean[];
+    assignedMemberIds?: string[];
+    hasCustomAssignment?: boolean;
+  }>>({});
+
+  const todayDayIdx = useMemo(() => {
+    const now = getBusinessShiftedDate();
+    return (now.getDay() + 6) % 7;
+  }, []);
 
   const currentWeekStartStr = useMemo(() => {
     const now = getBusinessShiftedDate();
@@ -141,6 +155,47 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     monday.setDate(now.getDate() + diffToMon);
     return formatLocalDate(monday);
   }, []);
+
+  const handleUpdateDailyTarget = async (profileId: string, val: number) => {
+    const safeVal = Math.max(0, Math.min(200, val));
+    const current = targetsMap[profileId] || {
+      weeklyTarget: 35,
+      dailyTargets: [5, 5, 5, 5, 5, 5, 5],
+      verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
+      isVerified: [false, false, false, false, false, false, false],
+      assignedMemberIds: [],
+    };
+    const updatedDaily = [...(current.dailyTargets || [5, 5, 5, 5, 5, 5, 5])];
+    updatedDaily[todayDayIdx] = safeVal;
+    const updatedMap = {
+      ...targetsMap,
+      [profileId]: {
+        ...current,
+        dailyTargets: updatedDaily,
+        weeklyTarget: updatedDaily.reduce((a, b) => a + b, 0),
+      },
+    };
+    setTargetsMap(updatedMap);
+    try {
+      localStorage.setItem(`gbp_review_targets_map_${currentWeekStartStr}`, JSON.stringify(updatedMap));
+    } catch {}
+    try {
+      const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content;
+      await fetch('/api/gbp/review-targets', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-CSRF-TOKEN': csrfToken || '',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({
+          week: currentWeekStartStr,
+          targets: updatedMap,
+        }),
+      });
+    } catch {}
+  };
 
   useEffect(() => {
     const loadAssignments = async () => {
@@ -403,68 +458,183 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
 
     let lines: string[] = [];
 
-    // Same professional header for both Today and Yesterday
-    lines.push('*Daily Google Business Profile Report*');
-    lines.push(`Date: ${dateFormatted} | Time: ${timeFormatted}`);
-    lines.push('------------------------------------');
-    lines.push('');
+    if (reportPresetMode === 'morning') {
+      const totalTarget = activeProfiles.reduce((sum, p) => sum + (targetsMap[p.id]?.dailyTargets?.[todayDayIdx] ?? 5), 0);
+      lines.push('*Daily Google Business Profile Report — Morning Targets*');
+      lines.push(`Date: ${dateFormatted} | Time: ${timeFormatted}`);
+      lines.push(`🎯 Total Target: ${totalTarget} Reviews`);
+      lines.push('------------------------------------');
+      lines.push('');
 
-    if (activeProfiles.length === 0) {
-      lines.push('_(No profiles selected)_');
-    }
+      if (activeProfiles.length === 0) {
+        lines.push('_(No profiles selected)_');
+      }
 
-    activeProfiles.forEach((p, idx) => {
-      // 📍 1. Prince NDA Academy - NDA (UPSC + SSB)
-      // New Reviews Today: 3 
-      // Average Rating: 4.6 
-      // Yesterday: 420 ➔ Today: 423
-      const staffBracket = getReportStaffBracket(p);
-      const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
-      const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
+      activeProfiles.forEach((p, idx) => {
+        const staffBracket = getReportStaffBracket(p);
+        const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
+        const targetForDay = targetsMap[p.id]?.dailyTargets?.[todayDayIdx] ?? 5;
 
-      lines.push(`📍 ${idx + 1}. ${profileTitle}${staffBracket ? ` ${staffBracket}` : ''}`);
-      if (includePhone) {
-        const staffPhone = getReportStaffPhone(p);
-        if (staffPhone) {
-          lines.push(`📞 Phone: ${staffPhone}`);
+        lines.push(`📍 ${idx + 1}. ${profileTitle}${staffBracket ? ` ${staffBracket}` : ''}`);
+        if (includePhone) {
+          const staffPhone = getReportStaffPhone(p);
+          if (staffPhone) {
+            lines.push(`📞 Phone: ${staffPhone}`);
+          }
+        }
+        lines.push(`🎯 Target: ${targetForDay} Reviews`);
+        if (includeRatings) {
+          lines.push(`Average Rating: ${p.averageRating}`);
+        }
+        lines.push(`Current Total: ${p.totalReviews} Reviews`);
+        lines.push('');
+      });
+
+      if (includeSummaryFooter && activeProfiles.length > 0) {
+        lines.push('------------------------------------');
+        lines.push('*Overall Summary:*');
+        lines.push(`Total Profiles: ${selectedStats.profilesCount}`);
+        lines.push(`Total Target: ${totalTarget} Reviews`);
+        lines.push('');
+      }
+    } else if (reportPresetMode === 'shortfall') {
+      const pendingItems = activeProfiles
+        .map((p) => {
+          const conf = targetsMap[p.id];
+          const targetForDay = conf?.dailyTargets?.[todayDayIdx] ?? 5;
+          const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
+          const delivered = conf?.isVerified?.[todayDayIdx]
+            ? (conf.verifiedReviews?.[todayDayIdx] ?? 0)
+            : effectiveTodayNew;
+          const shortfall = Math.max(0, targetForDay - delivered);
+          return { p, targetForDay, delivered, shortfall };
+        })
+        .filter((item) => item.shortfall > 0);
+
+      lines.push('*Daily GBP Review Shortfall / Pending Report*');
+      lines.push(`Date: ${dateFormatted} | Time: ${timeFormatted}`);
+      lines.push('------------------------------------');
+      lines.push('');
+
+      if (activeProfiles.length === 0) {
+        lines.push('_(No profiles selected)_');
+      } else if (pendingItems.length === 0) {
+        lines.push(`🎉 All ${activeProfiles.length} profiles have completed today's daily review target!`);
+      } else {
+        let totalTarget = 0;
+        let totalDelivered = 0;
+        let totalShortfall = 0;
+
+        pendingItems.forEach((item, idx) => {
+          totalTarget += item.targetForDay;
+          totalDelivered += item.delivered;
+          totalShortfall += item.shortfall;
+
+          const staffBracket = getReportStaffBracket(item.p);
+          const profileTitle = boldProfileNames ? `*${item.p.title}*` : item.p.title;
+
+          lines.push(`📍 ${idx + 1}. ${profileTitle}${staffBracket ? ` ${staffBracket}` : ''}`);
+          if (includePhone) {
+            const staffPhone = getReportStaffPhone(item.p);
+            if (staffPhone) {
+              lines.push(`📞 Phone: ${staffPhone}`);
+            }
+          }
+          lines.push(`🎯 Daily Target: ${item.targetForDay} Reviews`);
+          lines.push(`✅ Delivered: ${item.delivered} Reviews`);
+          lines.push(`⚠️ Pending / Shortfall: ${item.shortfall} Reviews`);
+          lines.push('');
+        });
+
+        if (includeSummaryFooter) {
+          lines.push('------------------------------------');
+          lines.push('*Pending Summary:*');
+          lines.push(`Pending Profiles: ${pendingItems.length} / ${activeProfiles.length}`);
+          lines.push(`Total Target: ${totalTarget} Reviews | Delivered: ${totalDelivered} Reviews`);
+          lines.push(`Total Remaining / Shortfall: ${totalShortfall} Reviews`);
+          lines.push('');
         }
       }
-
-      lines.push(`New Reviews Today: ${effectiveTodayNew}`);
-
-      if (includeRatings) {
-        lines.push(`Average Rating: ${p.averageRating}`);
-      }
-
-      if (includeComparison) {
-        const diffText = showNetDifference && p.difference !== 0
-          ? ` (${p.difference > 0 ? `+${p.difference}` : p.difference})`
-          : '';
-        lines.push(`Yesterday: ${p.beforeTodayReviews} ➔  Today: ${p.totalReviews}${diffText}`);
-      }
-
-      if (includePending && p.pendingCount !== undefined && p.pendingCount > 0) {
-        lines.push(`Pending Replies: ${p.pendingCount}`);
-      }
-
-      if (includeReviewLinks && p.reviewLink) {
-        lines.push(`Review Link: ${p.reviewLink}`);
-      }
-
-      lines.push('');
-    });
-
-    if (includeSummaryFooter && activeProfiles.length > 0) {
+    } else {
+      // 'growth' (default) or 'evening'
+      lines.push('*Daily Google Business Profile Report*');
+      lines.push(`Date: ${dateFormatted} | Time: ${timeFormatted}`);
       lines.push('------------------------------------');
-      lines.push('*Overall Summary:*');
-      lines.push(`Total Profiles: ${selectedStats.profilesCount}`);
-      lines.push(`New Reviews Today: +${selectedStats.todayNew}`);
-      lines.push(`Combined Total Reviews: ${selectedStats.totalReviews}`);
-      lines.push(`Average Rating: ${selectedStats.avgRating}`);
-      if (includePending && selectedStats.totalPending > 0) {
-        lines.push(`Total Pending Replies: ${selectedStats.totalPending}`);
-      }
       lines.push('');
+
+      if (activeProfiles.length === 0) {
+        lines.push('_(No profiles selected)_');
+      }
+
+      let combinedTarget = 0;
+      let combinedDelivered = 0;
+
+      activeProfiles.forEach((p, idx) => {
+        const staffBracket = getReportStaffBracket(p);
+        const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
+        const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
+        const conf = targetsMap[p.id];
+        const targetForDay = conf?.dailyTargets?.[todayDayIdx] ?? 5;
+        const delivered = conf?.isVerified?.[todayDayIdx]
+          ? (conf.verifiedReviews?.[todayDayIdx] ?? 0)
+          : effectiveTodayNew;
+        const shortfall = Math.max(0, targetForDay - delivered);
+        combinedTarget += targetForDay;
+        combinedDelivered += delivered;
+
+        lines.push(`📍 ${idx + 1}. ${profileTitle}${staffBracket ? ` ${staffBracket}` : ''}`);
+        if (includePhone) {
+          const staffPhone = getReportStaffPhone(p);
+          if (staffPhone) {
+            lines.push(`📞 Phone: ${staffPhone}`);
+          }
+        }
+
+        if (reportPresetMode === 'evening' || includeDailyTargets) {
+          const statusText = shortfall > 0 ? `⚠️ Shortfall: ${shortfall}` : '✅ Target Met';
+          lines.push(`🎯 Target: ${targetForDay} | Delivered: ${delivered} | ${statusText}`);
+        }
+
+        lines.push(`New Reviews Today: ${effectiveTodayNew}`);
+
+        if (includeRatings) {
+          lines.push(`Average Rating: ${p.averageRating}`);
+        }
+
+        if (includeComparison) {
+          const diffText = showNetDifference && p.difference !== 0
+            ? ` (${p.difference > 0 ? `+${p.difference}` : p.difference})`
+            : '';
+          lines.push(`Yesterday: ${p.beforeTodayReviews} ➔  Today: ${p.totalReviews}${diffText}`);
+        }
+
+        if (includePending && p.pendingCount !== undefined && p.pendingCount > 0) {
+          lines.push(`Pending Replies: ${p.pendingCount}`);
+        }
+
+        if (includeReviewLinks && p.reviewLink) {
+          lines.push(`Review Link: ${p.reviewLink}`);
+        }
+
+        lines.push('');
+      });
+
+      if (includeSummaryFooter && activeProfiles.length > 0) {
+        lines.push('------------------------------------');
+        lines.push('*Overall Summary:*');
+        lines.push(`Total Profiles: ${selectedStats.profilesCount}`);
+        if (reportPresetMode === 'evening' || includeDailyTargets) {
+          const pct = combinedTarget > 0 ? Math.round((combinedDelivered / combinedTarget) * 100) : 0;
+          lines.push(`🎯 Target Reviews: ${combinedTarget} | Delivered: ${combinedDelivered} (${pct}% Target Met)`);
+        }
+        lines.push(`New Reviews Today: +${selectedStats.todayNew}`);
+        lines.push(`Combined Total Reviews: ${selectedStats.totalReviews}`);
+        lines.push(`Average Rating: ${selectedStats.avgRating}`);
+        if (includePending && selectedStats.totalPending > 0) {
+          lines.push(`Total Pending Replies: ${selectedStats.totalPending}`);
+        }
+        lines.push('');
+      }
     }
 
     if (customNote.trim()) {
@@ -484,6 +654,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     showNetDifference,
     includePhone,
     boldProfileNames,
+    reportPresetMode,
+    includeDailyTargets,
+    todayDayIdx,
     selectedStats,
     customNote,
     selectedDateMode,
@@ -1035,6 +1208,31 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                   <span>{loc.pendingCount} pending</span>
                                 </span>
                               )}
+
+                              {(() => {
+                                const conf = targetsMap[loc.id];
+                                const dayTarget = conf?.dailyTargets?.[todayDayIdx] ?? 5;
+                                const delivered = conf?.isVerified?.[todayDayIdx]
+                                  ? (conf.verifiedReviews?.[todayDayIdx] ?? 0)
+                                  : Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0));
+                                const shortfall = Math.max(0, dayTarget - delivered);
+                                return (
+                                  <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5 text-[11px]">
+                                    <span className="text-slate-500 font-semibold">Target:</span>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={dayTarget}
+                                      onChange={(e) => handleUpdateDailyTarget(loc.id, parseInt(e.target.value, 10) || 0)}
+                                      className="w-11 px-1 py-0.5 text-center bg-white border border-slate-300 rounded font-bold text-indigo-700 outline-none focus:border-indigo-500"
+                                      title="Edit today's daily target"
+                                    />
+                                    <span className={`font-bold ${shortfall > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                      {shortfall > 0 ? `${shortfall} Short` : 'Met ✓'}
+                                    </span>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </div>
                         </div>
@@ -1066,8 +1264,70 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
               Report Customization Options
             </h3>
 
+            {/* Report Mode Switcher (Growth vs Subah Kickoff vs Shaam Sync vs Pending/Shortfall) */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 block">
+                Report Mode / Template:
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-slate-100 rounded-lg border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setReportPresetMode('growth')}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                    reportPresetMode === 'growth'
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Growth Report
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportPresetMode('morning')}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                    reportPresetMode === 'morning'
+                      ? 'bg-amber-500 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Subah Kickoff
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportPresetMode('evening')}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                    reportPresetMode === 'evening'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Shaam Sync
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportPresetMode('shortfall')}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                    reportPresetMode === 'shortfall'
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Pending / Shortfall
+                </button>
+              </div>
+            </div>
+
             {/* Checkbox Toggles Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeDailyTargets}
+                  onChange={(e) => setIncludeDailyTargets(e.target.checked)}
+                  className="rounded text-indigo-600 focus:ring-indigo-500"
+                />
+                <span className="font-medium">Include Daily Target &amp; Shortfall</span>
+              </label>
               <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
