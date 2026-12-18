@@ -28,8 +28,17 @@ import {
   Edit2
 } from 'lucide-react';
 import { Location } from '../types';
-import { formatLocalDate, getBusinessShiftedDate } from '../utils/dateUtils';
+import { getBusinessIstCalendarInfo } from '../utils/dateUtils';
 import { escapeHtml } from '../utils/htmlUtils';
+import {
+  fetchTargetsFromServer,
+  findTargetMapKey,
+  mergeServerAndLocalTargets,
+  readLocalTargetsMap,
+  resolveTargetConfig,
+  syncTargetsToServer,
+  writeLocalTargetsMap,
+} from '../utils/reviewTargetsSync';
 import { 
   OFFICIAL_REVIEW_TEAM, 
   getAssignedStaffBracket, 
@@ -110,36 +119,28 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     return locations.find(l => (l.v4Name || l.name) === selectedLocKey) || activeLocation || locations[0] || null;
   }, [locations, selectedLocKey, activeLocation]);
 
-  // Current Week Calculation (Monday to Sunday)
+  const todayIstCal = useMemo(() => getBusinessIstCalendarInfo(0), []);
+
+  // Current Week Calculation (Monday to Sunday, IST 5:00 AM cutoff)
   const [weekOffset, setWeekOffset] = useState<number>(0);
 
   const weekInfo = useMemo(() => {
-    const now = getBusinessShiftedDate();
-    // Adjust for weekOffset (in weeks)
-    now.setDate(now.getDate() + (weekOffset * 7));
-    
-    // Find Monday of this week
-    const currentDay = now.getDay(); // 0 is Sunday, 1 is Monday
-    const distanceToMonday = (currentDay + 6) % 7; // Days since Monday
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - distanceToMonday);
-    monday.setHours(0, 0, 0, 0);
-
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-    sunday.setHours(23, 59, 59, 999);
-
+    const weekCal = getBusinessIstCalendarInfo(weekOffset * 7, todayIstCal.weekStartStr);
+    const [y, m, d] = weekCal.weekStartStr.split('-').map(Number);
+    const monday = new Date(y, m - 1, d, 0, 0, 0, 0);
+    const sunday = new Date(y, m - 1, d + 6, 23, 59, 59, 999);
+    const endDateStr = `${sunday.getFullYear()}-${String(sunday.getMonth() + 1).padStart(2, '0')}-${String(sunday.getDate()).padStart(2, '0')}`;
     const weekKey = `${monday.getFullYear()}-W${Math.ceil((((monday.getTime() - new Date(monday.getFullYear(), 0, 1).getTime()) / 86400000) + 1) / 7)}`;
 
     return {
       monday,
       sunday,
       weekKey,
-      startDateStr: formatLocalDate(monday),
-      endDateStr: formatLocalDate(sunday),
+      startDateStr: weekCal.weekStartStr,
+      endDateStr,
       formattedRange: `${monday.toLocaleDateString('en-US', { day: 'numeric', month: 'short' })} – ${sunday.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}`
     };
-  }, [weekOffset]);
+  }, [weekOffset, todayIstCal.weekStartStr]);
 
   // Storage key for persistence
   const storageKey = useMemo(() => {
@@ -163,11 +164,8 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
   const [newMemberRole, setNewMemberRole] = useState('');
   const [showAddMember, setShowAddMember] = useState(false);
 
-  // Selected day for WhatsApp Message Generation (default to current day index)
-  const currentDayIndex = useMemo(() => {
-    const today = new Date().getDay(); // 0 is Sunday
-    return (today + 6) % 7; // 0 = Mon, 6 = Sun
-  }, []);
+  // Selected day for WhatsApp Message Generation (default to IST business day index with 5 AM cutoff)
+  const currentDayIndex = todayIstCal.dayIdx;
   const [selectedMessageDayIdx, setSelectedMessageDayIdx] = useState<number>(currentDayIndex);
 
   // WhatsApp note & phone
@@ -176,8 +174,39 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
-  // Initialize or load plan from localStorage
+  const buildDaysFromTargetConfig = (
+    dailyArr: number[],
+    verifiedArr: number[],
+    isVerArr: boolean[],
+    memberList: TargetMember[],
+    existingDaysList?: DayTargetItem[]
+  ): DayTargetItem[] => {
+    const monday = new Date(weekInfo.monday);
+    return DAY_NAMES.map((dName, idx) => {
+      const dayDate = new Date(monday);
+      dayDate.setDate(monday.getDate() + idx);
+      const dateStr = `${dayDate.getFullYear()}-${String(dayDate.getMonth() + 1).padStart(2, '0')}-${String(dayDate.getDate()).padStart(2, '0')}`;
+      const dateDisplay = dayDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const dayTarget = Number(dailyArr[idx] ?? 5);
+      const prevDay = existingDaysList?.[idx];
+      return {
+        dayIndex: idx,
+        dayNameEn: dName.en,
+        dayNameHi: dName.hi,
+        dateStr,
+        dateDisplay,
+        targetReviews: dayTarget,
+        verifiedReviews: Number(verifiedArr[idx] ?? prevDay?.verifiedReviews ?? 0),
+        isVerified: Boolean(isVerArr[idx] ?? prevDay?.isVerified ?? false),
+        memberAllocations: allocateMembersForDay(dayTarget, memberList),
+        notes: prevDay?.notes || '',
+      };
+    });
+  };
+
+  // Initialize or load plan from shared server + local store
   useEffect(() => {
+    let active = true;
     // 1. Load Members
     let loadedMembers: TargetMember[] = [];
     try {
@@ -194,7 +223,6 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     } catch {}
 
     if (!loadedMembers || loadedMembers.length === 0) {
-      // Official team members permanently
       loadedMembers = OFFICIAL_REVIEW_TEAM;
       try {
         localStorage.setItem(membersStorageKey, JSON.stringify(loadedMembers));
@@ -202,7 +230,15 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     }
     setMembers(loadedMembers);
 
-    // 2. Load Plan for this week
+    // 2. Load shared weekly target map first (keeps Target Planner, Modal, and WhatsApp in sync)
+    const locIdentifier = {
+      id: currentLocation?.name || null,
+      name: currentLocation?.name || null,
+      v4Name: currentLocation?.v4Name || null,
+    };
+    const localSharedMap = readLocalTargetsMap(weekInfo.startDateStr);
+    const localSharedConf = resolveTargetConfig(localSharedMap, locIdentifier);
+
     let existingPlan: WeeklyTargetPlan | null = null;
     try {
       const storedPlan = localStorage.getItem(storageKey);
@@ -211,13 +247,49 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
       }
     } catch {}
 
-    if (existingPlan && existingPlan.days && existingPlan.days.length === 7) {
+    if (localSharedConf?.dailyTargets?.length === 7) {
+      const syncedDays = buildDaysFromTargetConfig(
+        localSharedConf.dailyTargets,
+        localSharedConf.verifiedReviews || [0, 0, 0, 0, 0, 0, 0],
+        localSharedConf.isVerified || [false, false, false, false, false, false, false],
+        loadedMembers,
+        existingPlan?.days
+      );
+      setWeeklyTarget(localSharedConf.dailyTargets.reduce((a, b) => a + b, 0));
+      setDays(syncedDays);
+    } else if (existingPlan && existingPlan.days && existingPlan.days.length === 7) {
       setWeeklyTarget(existingPlan.weeklyTarget || 35);
       setDays(existingPlan.days);
     } else {
-      // Create initial plan for 7 days
-      initNewPlan(35, loadedMembers);
+      initNewPlan(35, loadedMembers, false);
     }
+
+    // 3. Reconcile authoritative server targets for this week & profile
+    fetchTargetsFromServer(weekInfo.startDateStr).then((serverRes) => {
+      if (!active || !serverRes) return;
+      const mergedMap = mergeServerAndLocalTargets(
+        weekInfo.startDateStr,
+        serverRes.targets,
+        readLocalTargetsMap(weekInfo.startDateStr)
+      );
+      writeLocalTargetsMap(weekInfo.startDateStr, mergedMap);
+      const serverConf = resolveTargetConfig(mergedMap, locIdentifier);
+      if (serverConf?.dailyTargets?.length === 7) {
+        const syncedDays = buildDaysFromTargetConfig(
+          serverConf.dailyTargets,
+          serverConf.verifiedReviews || [0, 0, 0, 0, 0, 0, 0],
+          serverConf.isVerified || [false, false, false, false, false, false, false],
+          loadedMembers,
+          existingPlan?.days
+        );
+        setWeeklyTarget(serverConf.dailyTargets.reduce((a: number, b: number) => a + b, 0));
+        setDays(syncedDays);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
   }, [storageKey, membersStorageKey, weekInfo.startDateStr]);
 
   // Sync team members from SQL database
@@ -284,11 +356,11 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
   }, [membersStorageKey]);
 
   // Helper to generate initial 7 days
-  const initNewPlan = (targetTotal: number, currentMembers: TargetMember[]) => {
+  const initNewPlan = (targetTotal: number, currentMembers: TargetMember[], persistToServer: boolean = true) => {
     const generatedDays = generateBalancedDailyTargets(targetTotal, currentMembers);
     setDays(generatedDays);
     setWeeklyTarget(targetTotal);
-    savePlan(targetTotal, generatedDays);
+    savePlan(targetTotal, generatedDays, persistToServer);
   };
 
   // Generate balanced random targets strictly between 1 and 10 per day that sum up to targetTotal
@@ -339,7 +411,7 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     return DAY_NAMES.map((dName, idx) => {
       const dayDate = new Date(monday);
       dayDate.setDate(monday.getDate() + idx);
-      const dateStr = formatLocalDate(dayDate);
+      const dateStr = `${dayDate.getFullYear()}-${String(dayDate.getMonth() + 1).padStart(2, '0')}-${String(dayDate.getDate()).padStart(2, '0')}`;
       const dateDisplay = dayDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
       const dayTarget = counts[idx] || 0;
 
@@ -390,8 +462,8 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     });
   };
 
-  // Save current plan to localStorage
-  const savePlan = (targetVal: number, daysList: DayTargetItem[]) => {
+  // Save current plan to localStorage and sync with shared server targets store
+  const savePlan = (targetVal: number, daysList: DayTargetItem[], syncServer: boolean = true) => {
     try {
       const plan: WeeklyTargetPlan = {
         weekKey: weekInfo.weekKey,
@@ -402,6 +474,32 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
         days: daysList
       };
       localStorage.setItem(storageKey, JSON.stringify(plan));
+
+      const locKey =
+        findTargetMapKey(readLocalTargetsMap(weekInfo.startDateStr), {
+          id: currentLocation?.name || null,
+          name: currentLocation?.name || null,
+          v4Name: currentLocation?.v4Name || null,
+        }) ||
+        currentLocation?.name ||
+        currentLocation?.v4Name;
+
+      if (syncServer && locKey && locKey !== 'default' && daysList.length === 7) {
+        const sharedMap = readLocalTargetsMap(weekInfo.startDateStr);
+        const existingConf = sharedMap[locKey] || {};
+        const dailyTargets = daysList.map((d) => Number(d.targetReviews) || 0);
+        const nextMap = {
+          ...sharedMap,
+          [locKey]: {
+            ...existingConf,
+            weeklyTarget: dailyTargets.reduce((a, b) => a + b, 0),
+            dailyTargets,
+            verifiedReviews: daysList.map((d) => Number(d.verifiedReviews) || 0),
+            isVerified: daysList.map((d) => Boolean(d.isVerified)),
+          },
+        };
+        syncTargetsToServer(weekInfo.startDateStr, nextMap);
+      }
     } catch (e) {
       console.error('Failed to save target plan:', e);
     }

@@ -8,6 +8,7 @@ use App\Models\ReviewReportItem;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
 
 class MobilePushNotificationTest extends TestCase
@@ -101,6 +102,24 @@ class MobilePushNotificationTest extends TestCase
             ->expectsOutputToContain('5:00 PM Daily GBP Report — Share in Group')
             ->expectsOutputToContain('Reminder: Please share the report in the WhatsApp group.')
             ->expectsOutputToContain('New Reviews Today: +5')
+            ->assertExitCode(0);
+
+        // When weekly targets are configured, report text reflects exact configured daily target
+        $businessCarbon = Carbon::createFromFormat('Y-m-d', $businessDate, 'Asia/Kolkata');
+        $weekStartStr = $businessCarbon->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+        $dayIdx = ((int) $businessCarbon->dayOfWeekIso) - 1;
+        $dailyTargets = [5, 5, 5, 5, 5, 5, 5];
+        $dailyTargets[$dayIdx] = 9;
+
+        Cache::forever('gbp_review_targets_'.$weekStartStr, [
+            'locations/456' => [
+                'dailyTargets' => $dailyTargets,
+                'weeklyTarget' => array_sum($dailyTargets),
+            ],
+        ]);
+
+        $this->artisan('gbp:send-daily-report-notification --slot=evening --dry-run')
+            ->expectsOutputToContain('Target: 9 | Delivered: 5 | ⚠️ Shortfall: 4')
             ->assertExitCode(0);
     }
 }

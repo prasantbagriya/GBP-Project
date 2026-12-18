@@ -29,8 +29,18 @@ import {
 } from 'lucide-react';
 import { ProfileReportItem, MultiProfileReportData, PanelUser } from '../types';
 import { DailyReviewTargetModal } from './DailyReviewTargetModal';
-import { getBusinessDateStr, getBusinessShiftedDate, BUSINESS_TIMEZONE, formatLocalDate } from '../utils/dateUtils';
+import { getBusinessDateStr, getBusinessIstCalendarInfo, getBusinessShiftedDate, BUSINESS_TIMEZONE, formatLocalDate } from '../utils/dateUtils';
 import { isItemAllowedForMember } from '../utils/profileIsolation';
+import {
+  TARGETS_UPDATED_EVENT,
+  fetchTargetsFromServer,
+  findTargetMapKey,
+  mergeServerAndLocalTargets,
+  readLocalTargetsMap,
+  resolveTargetConfig,
+  syncTargetsToServer,
+  writeLocalTargetsMap,
+} from '../utils/reviewTargetsSync';
 import { 
   getAssignedStaffBracket, 
   getAssignedStaffPhone, 
@@ -142,23 +152,22 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     hasCustomAssignment?: boolean;
   }>>({});
 
-  const todayDayIdx = useMemo(() => {
-    const now = getBusinessShiftedDate();
-    return (now.getDay() + 6) % 7;
-  }, []);
+  const effectiveCal = useMemo(() => {
+    if (selectedDateMode === 'yesterday' || reportData?.isHistorical) {
+      return reportData?.reportDate
+        ? getBusinessIstCalendarInfo(0, reportData.reportDate)
+        : getBusinessIstCalendarInfo(-1);
+    }
+    return getBusinessIstCalendarInfo(0);
+  }, [selectedDateMode, reportData?.isHistorical, reportData?.reportDate]);
 
-  const currentWeekStartStr = useMemo(() => {
-    const now = getBusinessShiftedDate();
-    const day = now.getDay();
-    const diffToMon = day === 0 ? -6 : 1 - day;
-    const monday = new Date(now);
-    monday.setDate(now.getDate() + diffToMon);
-    return formatLocalDate(monday);
-  }, []);
+  const todayDayIdx = effectiveCal.dayIdx;
+  const currentWeekStartStr = effectiveCal.weekStartStr;
 
   const handleUpdateDailyTarget = async (profileId: string, val: number) => {
     const safeVal = Math.max(0, Math.min(200, val));
-    const current = targetsMap[profileId] || {
+    const targetKey = findTargetMapKey(targetsMap, profileId) || profileId;
+    const current = targetsMap[targetKey] || {
       weeklyTarget: 35,
       dailyTargets: [5, 5, 5, 5, 5, 5, 5],
       verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
@@ -169,45 +178,22 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     updatedDaily[todayDayIdx] = safeVal;
     const updatedMap = {
       ...targetsMap,
-      [profileId]: {
+      [targetKey]: {
         ...current,
         dailyTargets: updatedDaily,
         weeklyTarget: updatedDaily.reduce((a, b) => a + b, 0),
       },
     };
     setTargetsMap(updatedMap);
-    try {
-      localStorage.setItem(`gbp_review_targets_map_${currentWeekStartStr}`, JSON.stringify(updatedMap));
-    } catch {}
-    try {
-      const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content;
-      await fetch('/api/gbp/review-targets', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'X-CSRF-TOKEN': csrfToken || '',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({
-          week: currentWeekStartStr,
-          targets: updatedMap,
-        }),
-      });
-    } catch {}
+    await syncTargetsToServer(currentWeekStartStr, updatedMap);
   };
 
   useEffect(() => {
     const loadAssignments = async () => {
-      try {
-        const rawLocal = localStorage.getItem(`gbp_review_targets_map_${currentWeekStartStr}`);
-        if (rawLocal) {
-          const parsed = JSON.parse(rawLocal);
-          if (parsed && typeof parsed === 'object') {
-            setTargetsMap(parsed);
-          }
-        }
-      } catch {}
+      const localInit = readLocalTargetsMap(currentWeekStartStr);
+      if (Object.keys(localInit).length > 0) {
+        setTargetsMap(localInit);
+      }
 
       try {
         const res = await fetch('/api/team/members', {
@@ -230,30 +216,45 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         }
       } catch {}
 
-      try {
-        const res = await fetch(`/api/gbp/review-targets?week=${currentWeekStartStr}`, {
-          headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.targets && typeof data.targets === 'object') {
-            setTargetsMap(prev => ({ ...data.targets, ...prev }));
-          }
-        }
-      } catch {}
+      const serverRes = await fetchTargetsFromServer(currentWeekStartStr);
+      if (serverRes) {
+        const latestLocal = readLocalTargetsMap(currentWeekStartStr);
+        const merged = mergeServerAndLocalTargets(currentWeekStartStr, serverRes.targets, latestLocal);
+        writeLocalTargetsMap(currentWeekStartStr, merged);
+        setTargetsMap(merged);
+      }
+    };
+
+    const handleTargetsEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ week?: string; targets?: Record<string, any> }>;
+      if (customEv.detail?.week === currentWeekStartStr && customEv.detail.targets) {
+        setTargetsMap(customEv.detail.targets);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        loadAssignments();
+      }
     };
 
     loadAssignments();
+    window.addEventListener(TARGETS_UPDATED_EVENT, handleTargetsEvent);
     window.addEventListener('gbp_team_updated', loadAssignments);
     window.addEventListener('storage', loadAssignments);
+    window.addEventListener('focus', loadAssignments);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      window.removeEventListener(TARGETS_UPDATED_EVENT, handleTargetsEvent);
       window.removeEventListener('gbp_team_updated', loadAssignments);
       window.removeEventListener('storage', loadAssignments);
+      window.removeEventListener('focus', loadAssignments);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [currentWeekStartStr]);
 
   const getReportStaffBracket = (loc: ProfileReportItem): string => {
-    const conf = targetsMap[loc.id];
+    const conf = resolveTargetConfig(targetsMap, loc);
     if (conf?.hasCustomAssignment) {
       if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
         return '';
@@ -268,7 +269,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   };
 
   const getReportStaffPhone = (loc: ProfileReportItem): string => {
-    const conf = targetsMap[loc.id];
+    const conf = resolveTargetConfig(targetsMap, loc);
     if (conf?.hasCustomAssignment) {
       if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
         return '';
@@ -459,7 +460,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     let lines: string[] = [];
 
     if (reportPresetMode === 'morning') {
-      const totalTarget = activeProfiles.reduce((sum, p) => sum + (targetsMap[p.id]?.dailyTargets?.[todayDayIdx] ?? 5), 0);
+      const totalTarget = activeProfiles.reduce((sum, p) => sum + (resolveTargetConfig(targetsMap, p)?.dailyTargets?.[todayDayIdx] ?? 5), 0);
       lines.push('*Daily Google Business Profile Report — Morning Targets*');
       lines.push(`Date: ${dateFormatted} | Time: ${timeFormatted}`);
       lines.push(`🎯 Total Target: ${totalTarget} Reviews`);
@@ -473,7 +474,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       activeProfiles.forEach((p, idx) => {
         const staffBracket = getReportStaffBracket(p);
         const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
-        const targetForDay = targetsMap[p.id]?.dailyTargets?.[todayDayIdx] ?? 5;
+        const targetForDay = resolveTargetConfig(targetsMap, p)?.dailyTargets?.[todayDayIdx] ?? 5;
 
         lines.push(`📍 ${idx + 1}. ${profileTitle}${staffBracket ? ` ${staffBracket}` : ''}`);
         if (includePhone) {
@@ -500,7 +501,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     } else if (reportPresetMode === 'shortfall') {
       const pendingItems = activeProfiles
         .map((p) => {
-          const conf = targetsMap[p.id];
+          const conf = resolveTargetConfig(targetsMap, p);
           const targetForDay = conf?.dailyTargets?.[todayDayIdx] ?? 5;
           const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
           const delivered = conf?.isVerified?.[todayDayIdx]
@@ -573,7 +574,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         const staffBracket = getReportStaffBracket(p);
         const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
         const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
-        const conf = targetsMap[p.id];
+        const conf = resolveTargetConfig(targetsMap, p);
         const targetForDay = conf?.dailyTargets?.[todayDayIdx] ?? 5;
         const delivered = conf?.isVerified?.[todayDayIdx]
           ? (conf.verifiedReviews?.[todayDayIdx] ?? 0)
@@ -1210,7 +1211,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                               )}
 
                               {(() => {
-                                const conf = targetsMap[loc.id];
+                                const conf = resolveTargetConfig(targetsMap, loc);
                                 const dayTarget = conf?.dailyTargets?.[todayDayIdx] ?? 5;
                                 const delivered = conf?.isVerified?.[todayDayIdx]
                                   ? (conf.verifiedReviews?.[todayDayIdx] ?? 0)

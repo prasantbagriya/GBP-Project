@@ -3,10 +3,12 @@
 namespace App\Console\Commands;
 
 use App\Http\Controllers\GoogleBusinessController;
+use App\Models\GbpSystemData;
 use App\Models\ReviewReport;
 use App\Services\FirebaseNotificationService;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 
@@ -97,12 +99,27 @@ class SendDailyReportNotification extends Command
     protected function buildEnglishReportPayload(string $todayDate, Carbon $nowIst, string $slot): array
     {
         $locations = [];
+        $businessCarbon = Carbon::createFromFormat('Y-m-d', $todayDate, 'Asia/Kolkata');
+        $weekStartStr = $businessCarbon->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+        $todayDayIdx = ((int) $businessCarbon->dayOfWeekIso) - 1;
+        $targetsKey = 'gbp_review_targets_'.$weekStartStr;
+
+        $savedTargets = Cache::get($targetsKey);
+        if (! is_array($savedTargets)) {
+            $sqlTargets = GbpSystemData::where('key', $targetsKey)->first();
+            $decodedTargets = $sqlTargets && is_string($sqlTargets->value)
+                ? json_decode($sqlTargets->value, true)
+                : null;
+            $savedTargets = is_array($decodedTargets) ? $decodedTargets : [];
+        }
 
         // 1. Prefer today's SQL ReviewReport items
         $sqlReport = ReviewReport::with('items')->whereDate('report_date', $todayDate)->first();
         if ($sqlReport && $sqlReport->items->isNotEmpty()) {
             foreach ($sqlReport->items as $row) {
                 $locations[] = [
+                    'id' => (string) $row->location_name,
+                    'v4Name' => null,
                     'title' => $row->title,
                     'totalReviews' => (int) $row->total_reviews,
                     'beforeTodayReviews' => (int) $row->before_today_reviews,
@@ -130,6 +147,8 @@ class SendDailyReportNotification extends Command
                     foreach ($decoded['locations'] as $loc) {
                         $title = (string) ($loc['title'] ?? 'Google Profile');
                         $locations[] = [
+                            'id' => (string) ($loc['id'] ?? $loc['name'] ?? ''),
+                            'v4Name' => isset($loc['v4Name']) ? (string) $loc['v4Name'] : null,
                             'title' => $title,
                             'totalReviews' => (int) ($loc['totalReviews'] ?? 0),
                             'beforeTodayReviews' => (int) ($loc['beforeTodayReviews'] ?? 0),
@@ -157,6 +176,9 @@ class SendDailyReportNotification extends Command
         $totalReviews = 0;
         $ratingSum = 0.0;
         $ratedCount = 0;
+        $combinedTarget = 0;
+        $combinedDelivered = 0;
+        $hasTargetsConfigured = ! empty($savedTargets);
 
         $dateFormatted = $nowIst->format('j F Y');
         $timeFormatted = $slot === 'midday' ? '12:00 PM' : '5:00 PM';
@@ -181,6 +203,26 @@ class SendDailyReportNotification extends Command
             if (! empty($loc['assignedStaffPhone'])) {
                 $lines[] = "📞 Phone: {$loc['assignedStaffPhone']}";
             }
+
+            if ($hasTargetsConfigured) {
+                $targetConf = GoogleBusinessController::resolveSavedTargetConfig(
+                    $savedTargets,
+                    (string) ($loc['id'] ?? ''),
+                    $loc['v4Name'] ?? null
+                );
+                $targetForDay = is_array($targetConf) && isset($targetConf['dailyTargets'][$todayDayIdx])
+                    ? (int) $targetConf['dailyTargets'][$todayDayIdx]
+                    : 5;
+                $deliveredForDay = is_array($targetConf) && ! empty($targetConf['isVerified'][$todayDayIdx])
+                    ? (int) ($targetConf['verifiedReviews'][$todayDayIdx] ?? 0)
+                    : (int) $loc['todayNewReviews'];
+                $shortfallForDay = max(0, $targetForDay - $deliveredForDay);
+                $combinedTarget += $targetForDay;
+                $combinedDelivered += $deliveredForDay;
+                $statusText = $shortfallForDay > 0 ? "⚠️ Shortfall: {$shortfallForDay}" : '✅ Target Met';
+                $lines[] = "🎯 Target: {$targetForDay} | Delivered: {$deliveredForDay} | {$statusText}";
+            }
+
             $lines[] = "New Reviews Today: {$loc['todayNewReviews']}";
             $lines[] = "Average Rating: {$loc['averageRating']}";
             $lines[] = "Yesterday: {$loc['beforeTodayReviews']} ➔ Today: {$loc['totalReviews']}";
@@ -193,6 +235,10 @@ class SendDailyReportNotification extends Command
             $lines[] = '------------------------------------';
             $lines[] = '*Overall Summary:*';
             $lines[] = "Total Profiles: {$totalProfiles}";
+            if ($hasTargetsConfigured) {
+                $pct = $combinedTarget > 0 ? (int) round(($combinedDelivered / $combinedTarget) * 100) : 0;
+                $lines[] = "🎯 Target Reviews: {$combinedTarget} | Delivered: {$combinedDelivered} ({$pct}% Target Met)";
+            }
             $lines[] = "New Reviews Today: +{$todayNew}";
             $lines[] = "Combined Total Reviews: {$totalReviews}";
             $lines[] = "Average Rating: {$avgRating}";

@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\ReviewReportItem;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -103,5 +104,66 @@ class DeepAuditReportTest extends TestCase
         $filteredHospRes->assertOk()
             ->assertJsonCount(1, 'reviews')
             ->assertJsonPath('reviews.0.reviewId', 'rev_deep_1');
+    }
+
+    public function test_review_targets_post_merges_profiles_and_deep_report_resolves_target_key_variants(): void
+    {
+        $admin = User::factory()->create([
+            'role' => 'admin',
+            'status' => 'active',
+        ]);
+
+        $nowIst = Carbon::now('Asia/Kolkata');
+        $businessDate = $nowIst->hour < 5
+            ? $nowIst->copy()->subDay()->toDateString()
+            : $nowIst->toDateString();
+        $businessCarbon = Carbon::createFromFormat('Y-m-d', $businessDate, 'Asia/Kolkata');
+        $weekStartStr = $businessCarbon->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+        $todayIdx = ((int) $businessCarbon->dayOfWeekIso) - 1;
+
+        ReviewReportItem::create([
+            'report_date' => $businessDate,
+            'location_name' => 'accounts/1/locations/hosp',
+            'title' => 'Prince Hospital, Sikar',
+            'total_reviews' => 110,
+            'before_today_reviews' => 105,
+            'today_new_reviews' => 5,
+            'difference' => 5,
+            'average_rating' => 4.8,
+        ]);
+
+        $this->actingAs($admin)->postJson('/api/gbp/review-targets', [
+            'week' => $weekStartStr,
+            'targets' => [
+                'locations/hosp' => ['dailyTargets' => [5, 5, 5, 5, 5, 5, 5], 'weeklyTarget' => 35],
+                'locations/col' => ['dailyTargets' => [8, 8, 8, 8, 8, 8, 8], 'weeklyTarget' => 56],
+            ],
+        ])->assertOk();
+
+        // Updating a single profile via partial payload must preserve other existing profiles
+        $updatedHospDaily = [5, 5, 5, 5, 5, 5, 5];
+        $updatedHospDaily[$todayIdx] = 11;
+
+        $updateRes = $this->actingAs($admin)->postJson('/api/gbp/review-targets', [
+            'week' => $weekStartStr,
+            'targets' => [
+                'locations/hosp' => ['dailyTargets' => $updatedHospDaily, 'weeklyTarget' => array_sum($updatedHospDaily)],
+            ],
+        ]);
+
+        $updateRes->assertOk()
+            ->assertJsonPath("targets.locations/hosp.dailyTargets.{$todayIdx}", 11)
+            ->assertJsonPath('targets.locations/col.weeklyTarget', 56);
+
+        $getRes = $this->actingAs($admin)->getJson('/api/gbp/review-targets?week='.$weekStartStr);
+        $getRes->assertOk();
+        $this->assertStringContainsString('no-store', (string) $getRes->headers->get('Cache-Control'));
+
+        // Deep audit report must match locations/hosp target onto accounts/1/locations/hosp profile
+        $deepRes = $this->actingAs($admin)
+            ->getJson("/api/gbp/deep-report?from={$businessDate}&to={$businessDate}&location=".urlencode('accounts/1/locations/hosp'));
+
+        $deepRes->assertOk()
+            ->assertJsonPath('profiles.0.todayTarget', 11);
     }
 }

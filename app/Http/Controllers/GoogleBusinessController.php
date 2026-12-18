@@ -1047,6 +1047,62 @@ class GoogleBusinessController extends Controller
     }
 
     /**
+     * Extract bare Google location ID (without account/location path prefix).
+     */
+    public static function extractCleanLocationId(?string $locationKey): string
+    {
+        $raw = trim((string) $locationKey);
+        if ($raw === '') {
+            return '';
+        }
+
+        $clean = preg_replace('#^accounts/[^/]+/locations/#', '', $raw);
+
+        return (string) preg_replace('#^locations/#', '', (string) $clean);
+    }
+
+    /**
+     * Resolve saved review target configuration across id, name, v4Name, or suffix location ID.
+     *
+     * @param  array<string, mixed>  $savedTargets
+     * @return array<string, mixed>|null
+     */
+    public static function resolveSavedTargetConfig(array $savedTargets, string $locKey, ?string $v4Name = null, ?string $altName = null): ?array
+    {
+        if (empty($savedTargets)) {
+            return null;
+        }
+
+        foreach (array_filter([$locKey, $altName, $v4Name]) as $candidate) {
+            if (isset($savedTargets[$candidate]) && is_array($savedTargets[$candidate])) {
+                return $savedTargets[$candidate];
+            }
+        }
+
+        $cleanCandidates = array_values(array_unique(array_filter([
+            self::extractCleanLocationId($locKey),
+            self::extractCleanLocationId($altName),
+            self::extractCleanLocationId($v4Name),
+        ])));
+
+        if (empty($cleanCandidates)) {
+            return null;
+        }
+
+        foreach ($savedTargets as $key => $conf) {
+            if (! is_array($conf)) {
+                continue;
+            }
+            $cleanKey = self::extractCleanLocationId((string) $key);
+            if ($cleanKey !== '' && in_array($cleanKey, $cleanCandidates, true)) {
+                return $conf;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Get fallback review and rating data for a profile if Google v4 API returns 404 or unlinked
      */
     protected function getProfileFallbackData(string $locationParam, ?string $v4Name = null): ?array
@@ -6769,23 +6825,28 @@ class GoogleBusinessController extends Controller
                 ], 422);
             }
 
-            if ($user->isAdmin()) {
-                $this->saveServerData($storageKey, $targets);
-
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Review targets saved successfully',
-                    'weekStart' => $weekStartStr,
-                    'targets' => $targets,
-                ]);
-            }
-
-            // Members can only modify targets for profiles they are explicitly assigned to
             $existingTargets = $this->getServerData($storageKey);
             if (! is_array($existingTargets)) {
                 $existingTargets = [];
             }
 
+            if ($user->isAdmin()) {
+                foreach ($targets as $locId => $val) {
+                    if (is_array($val)) {
+                        $existingTargets[(string) $locId] = $val;
+                    }
+                }
+                $this->saveServerData($storageKey, $existingTargets);
+
+                return response()->json([
+                    'success' => true,
+                    'message' => 'Review targets saved successfully',
+                    'weekStart' => $weekStartStr,
+                    'targets' => $existingTargets,
+                ]);
+            }
+
+            // Members can only modify targets for profiles they are explicitly assigned to
             $allowedSubmitted = [];
             foreach ($targets as $locId => $val) {
                 $locKey = (string) $locId;
@@ -6932,8 +6993,9 @@ class GoogleBusinessController extends Controller
                     }
 
                     // 3. Fallback: check if previously saved target has a verified review count
-                    if (isset($savedTargets[$locId]['verifiedReviews'][$d]) && ! empty($savedTargets[$locId]['isVerified'][$d])) {
-                        $savedVal = (int) $savedTargets[$locId]['verifiedReviews'][$d];
+                    $resolvedTargetConf = self::resolveSavedTargetConfig($savedTargets, (string) $locId, $v4Name, (string) ($loc['name'] ?? ''));
+                    if (is_array($resolvedTargetConf) && isset($resolvedTargetConf['verifiedReviews'][$d]) && ! empty($resolvedTargetConf['isVerified'][$d])) {
+                        $savedVal = (int) $resolvedTargetConf['verifiedReviews'][$d];
                         if ($savedVal > 0) {
                             $delivered = max($delivered, $savedVal);
                         }
@@ -6951,7 +7013,7 @@ class GoogleBusinessController extends Controller
             'weekStart' => $weekStartStr,
             'targets' => $savedTargets,
             'weeklyDelivery' => $weeklyDelivery,
-        ]);
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     /**
@@ -7706,7 +7768,7 @@ class GoogleBusinessController extends Controller
             $repliedCount = (int) ($cur['repliedCount'] ?? ($latestRow?->replied_count ?? 0));
             $pendingCount = (int) ($cur['pendingCount'] ?? ($latestRow?->pending_count ?? 0));
 
-            $targetConf = $savedTargets[$locKey] ?? null;
+            $targetConf = self::resolveSavedTargetConfig($savedTargets, $locKey, $cur['v4Name'] ?? null, $cur['name'] ?? null);
             $todayTarget = is_array($targetConf) && isset($targetConf['dailyTargets'][$todayDayIdx])
                 ? (int) $targetConf['dailyTargets'][$todayDayIdx]
                 : 5;

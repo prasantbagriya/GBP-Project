@@ -90,3 +90,35 @@ export function formatLocalDate(d: Date): string {
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
+
+export interface BusinessIstCalendarInfo {
+  dateStr: string;
+  weekStartStr: string;
+  dayIdx: number; // 0 = Mon .. 6 = Sun
+}
+
+/**
+ * Compute IST business date, Monday weekStartStr, and dayIdx (0=Mon..6=Sun)
+ * using Asia/Kolkata and the 5:00 AM daily cutoff regardless of device timezone.
+ */
+export function getBusinessIstCalendarInfo(
+  offsetDays: number = 0,
+  explicitDateStr?: string | null
+): BusinessIstCalendarInfo {
+  const baseDateStr =
+    explicitDateStr && /^\d{4}-\d{2}-\d{2}$/.test(explicitDateStr)
+      ? explicitDateStr
+      : getBusinessDateStr(new Date()) || formatLocalDate(getBusinessShiftedDate(new Date()));
+
+  const [y, m, d] = baseDateStr.split('-').map(Number);
+  const utcDate = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  const dateStr = utcDate.toISOString().slice(0, 10);
+  const dayIdx = (utcDate.getUTCDay() + 6) % 7;
+
+  const mondayUtc = new Date(
+    Date.UTC(utcDate.getUTCFullYear(), utcDate.getUTCMonth(), utcDate.getUTCDate() - dayIdx)
+  );
+  const weekStartStr = mondayUtc.toISOString().slice(0, 10);
+
+  return { dateStr, weekStartStr, dayIdx };
+}

@@ -42,9 +42,19 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { Location, ProfileReportItem, MultiProfileReportData, PanelUser } from '../types';
-import { getBusinessShiftedDate, formatLocalDate } from '../utils/dateUtils';
+import { getBusinessIstCalendarInfo } from '../utils/dateUtils';
 import { isItemAllowedForMember } from '../utils/profileIsolation';
 import { escapeHtml } from '../utils/htmlUtils';
+import {
+  TARGETS_UPDATED_EVENT,
+  fetchTargetsFromServer,
+  findTargetMapKey,
+  mergeServerAndLocalTargets,
+  readLocalTargetsMap,
+  resolveTargetConfig,
+  syncTargetsToServer,
+  writeLocalTargetsMap,
+} from '../utils/reviewTargetsSync';
 import { 
   OFFICIAL_REVIEW_TEAM, 
   getAssignedStaffBracket, 
@@ -104,33 +114,26 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   const [selectedProfileIds, setSelectedProfileIds] = useState<string[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   
-  // Week Selector (Monday to Sunday)
+  const todayIstCal = useMemo(() => getBusinessIstCalendarInfo(0), []);
+
+  // Week Selector (Monday to Sunday, IST 5:00 AM cutoff)
   const [weekOffset, setWeekOffset] = useState<number>(0);
   const weekInfo = useMemo(() => {
-    const now = getBusinessShiftedDate();
-    now.setDate(now.getDate() + (weekOffset * 7));
-    
-    const currentDay = now.getDay();
-    const distanceToMonday = (currentDay + 6) % 7;
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - distanceToMonday);
-    monday.setHours(0, 0, 0, 0);
+    const weekCal = getBusinessIstCalendarInfo(weekOffset * 7, todayIstCal.weekStartStr);
+    const [y, m, d] = weekCal.weekStartStr.split('-').map(Number);
+    const monday = new Date(y, m - 1, d, 0, 0, 0, 0);
+    const sunday = new Date(y, m - 1, d + 6, 23, 59, 59, 999);
 
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-    sunday.setHours(23, 59, 59, 999);
-
-    const startDateStr = formatLocalDate(monday);
-    const endDateStr = formatLocalDate(sunday);
+    const endDateStr = `${sunday.getFullYear()}-${String(sunday.getMonth() + 1).padStart(2, '0')}-${String(sunday.getDate()).padStart(2, '0')}`;
 
     return {
       monday,
       sunday,
-      startDateStr,
+      startDateStr: weekCal.weekStartStr,
       endDateStr,
       formattedRange: `${monday.toLocaleDateString('en-US', { day: 'numeric', month: 'short' })} – ${sunday.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}`
     };
-  }, [weekOffset]);
+  }, [weekOffset, todayIstCal.weekStartStr]);
 
   const getDayDate = (dayIdx: number): Date => {
     const d = new Date(weekInfo.monday);
@@ -138,12 +141,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     return d;
   };
 
-  const currentDayIndex = useMemo(() => {
-    // 5:00 AM daily cutoff: shift current time so day rolls over at 5:00 AM IST
-    const shifted = getBusinessShiftedDate();
-    const today = shifted.getDay();
-    return (today + 6) % 7; // 0 = Mon, 6 = Sun
-  }, []);
+  const currentDayIndex = todayIstCal.dayIdx;
 
   const [activeViewDayIdx, setActiveViewDayIdx] = useState<number>(currentDayIndex);
 
@@ -316,34 +314,18 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
   // Helper to load or generate default targets map for loaded locations
   const loadTargetConfigs = async (locs: ProfileReportItem[]) => {
-    const storageKey = `gbp_review_targets_map_${weekInfo.startDateStr}`;
-    let savedMap: { [id: string]: ProfileTargetConfig } = {};
-    try {
-      const stored = localStorage.getItem(storageKey);
-      if (stored) savedMap = JSON.parse(stored);
-    } catch {}
+    const savedMap: { [id: string]: ProfileTargetConfig } = readLocalTargetsMap<ProfileTargetConfig>(weekInfo.startDateStr);
 
-    // Fetch server targets and server delivery data
-    let serverTargets: { [id: string]: ProfileTargetConfig } = {};
-    let serverWeeklyDelivery: { [id: string]: number[] } = {};
-    try {
-      const res = await fetch(`/api/gbp/review-targets?week=${weekInfo.startDateStr}`, {
-        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.targets && typeof json.targets === 'object') {
-          serverTargets = json.targets;
-        }
-        if (json.weeklyDelivery && typeof json.weeklyDelivery === 'object') {
-          serverWeeklyDelivery = json.weeklyDelivery;
-        }
-      }
-    } catch (e) {
-      console.warn('Could not fetch server review targets:', e);
-    }
+    // Fetch server targets and server delivery data (bypass browser cache)
+    const serverRes = await fetchTargetsFromServer(weekInfo.startDateStr);
+    const serverTargets: { [id: string]: ProfileTargetConfig } = serverRes?.targets || {};
+    const serverWeeklyDelivery: { [id: string]: number[] } = serverRes?.weeklyDelivery || {};
 
-    const newMap: { [id: string]: ProfileTargetConfig } = { ...serverTargets, ...savedMap };
+    const newMap: { [id: string]: ProfileTargetConfig } = mergeServerAndLocalTargets(
+      weekInfo.startDateStr,
+      serverTargets,
+      savedMap
+    );
 
     const stripBranchSuffix = (s: string) =>
       s.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
@@ -370,8 +352,9 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     locs.forEach((loc) => {
       const permanentIds = resolvePermanentIds(loc.title || loc.name || loc.id);
       const serverDeliv = serverWeeklyDelivery[loc.id] || [0, 0, 0, 0, 0, 0, 0];
+      const existingKey = findTargetMapKey(newMap, loc);
 
-      if (!newMap[loc.id]) {
+      if (!existingKey || !newMap[existingKey]) {
         const weekly = 35;
         const daily = [5, 5, 5, 5, 5, 5, 5];
         newMap[loc.id] = {
@@ -384,6 +367,10 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           memberAssignments: {}
         };
       } else {
+        const resolvedKey = existingKey;
+        if (resolvedKey !== loc.id && !newMap[loc.id]) {
+          newMap[loc.id] = newMap[resolvedKey];
+        }
         // Only auto-populate permanent assignments if not explicitly customized by the user
         const existing = newMap[loc.id];
         const hasLegacyOrRuntime = !existing.assignedMemberIds || existing.assignedMemberIds.length === 0 ||
@@ -426,22 +413,42 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       }
     });
 
+    writeLocalTargetsMap(weekInfo.startDateStr, newMap);
     setTargetsMap(newMap);
   };
 
-  // Re-load targets whenever the selected week changes
+  // Re-load targets whenever the selected week changes or another tab/window updates them
   useEffect(() => {
     if (reportData?.locations && reportData.locations.length > 0) {
       loadTargetConfigs(reportData.locations);
     }
-  }, [weekOffset]);
+
+    const handleTargetsEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ week?: string; targets?: Record<string, ProfileTargetConfig> }>;
+      if (customEv.detail?.week === weekInfo.startDateStr && customEv.detail.targets) {
+        setTargetsMap(customEv.detail.targets);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && reportData?.locations && reportData.locations.length > 0) {
+        loadTargetConfigs(reportData.locations);
+      }
+    };
+
+    window.addEventListener(TARGETS_UPDATED_EVENT, handleTargetsEvent);
+    window.addEventListener('focus', handleVisibility);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener(TARGETS_UPDATED_EVENT, handleTargetsEvent);
+      window.removeEventListener('focus', handleVisibility);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [weekOffset, weekInfo.startDateStr]);
 
   const saveTargetConfigs = async (updatedMap: { [id: string]: ProfileTargetConfig }) => {
     setTargetsMap(updatedMap);
     try {
-      const storageKey = `gbp_review_targets_map_${weekInfo.startDateStr}`;
-      localStorage.setItem(storageKey, JSON.stringify(updatedMap));
-
       // Persist to historical daily snapshots for weekly & customized reports
       const historyKey = 'gbp_daily_locked_history';
       let historyMap: Record<string, { [id: string]: ProfileTargetConfig }> = {};
@@ -452,21 +459,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       historyMap[weekInfo.startDateStr] = updatedMap;
       localStorage.setItem(historyKey, JSON.stringify(historyMap));
 
-      // Save to server backend
-      const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content;
-      await fetch('/api/gbp/review-targets', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'X-CSRF-TOKEN': csrfToken || '',
-          'X-Requested-With': 'XMLHttpRequest'
-        },
-        body: JSON.stringify({
-          week: weekInfo.startDateStr,
-          targets: updatedMap
-        })
-      });
+      await syncTargetsToServer(weekInfo.startDateStr, updatedMap);
     } catch (e) {
       console.error('Failed to save targets map:', e);
     }
@@ -965,7 +958,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     let profilesMet = 0;
 
     activeProfiles.forEach(p => {
-      const conf = targetsMap[p.id];
+      const conf = resolveTargetConfig(targetsMap, p);
       const targetForDay = conf?.dailyTargets[activeViewDayIdx] ?? 5;
       const isToday = activeViewDayIdx === currentDayIndex && weekOffset === 0;
       const effectiveToday = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
@@ -1123,7 +1116,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           </thead>
           <tbody>
             ${activeProfiles.map((p, idx) => {
-              const conf = targetsMap[p.id];
+              const conf = resolveTargetConfig(targetsMap, p);
               const dailyT = conf?.dailyTargets || [5,5,5,5,5,5,5];
               const verified = conf?.verifiedReviews || [0,0,0,0,0,0,0];
               const isVer = conf?.isVerified || [false,false,false,false,false,false,false];
@@ -1472,7 +1465,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {activeProfiles.map((p, idx) => {
-                  const conf = targetsMap[p.id] || {
+                  const conf = resolveTargetConfig(targetsMap, p) || {
                     weeklyTarget: 35,
                     dailyTargets: [5, 5, 5, 5, 5, 5, 5],
                     verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
