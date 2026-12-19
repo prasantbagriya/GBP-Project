@@ -35,7 +35,8 @@
 
         if ('serviceWorker' in navigator) {
           window.addEventListener('load', function() {
-            navigator.serviceWorker.register('/sw.js?v=5').then(function(reg) {
+            navigator.serviceWorker.register('/sw.js?v=6').then(function(reg) {
+              reg.update().catch(function() {});
               console.log('[PWA] ServiceWorker registered successfully:', reg.scope);
             }).catch(function(err) {
               console.warn('[PWA] ServiceWorker registration failed:', err);

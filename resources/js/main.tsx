@@ -2,7 +2,15 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { RootErrorBoundary } from './components/RootErrorBoundary';
+import { reloadForChunkUpdate } from './utils/lazyWithRetry';
 import './index.css';
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    void reloadForChunkUpdate(false);
+  });
+}
 
 function getCookieValue(name: string): string | null {
   const prefix = `${name}=`;

@@ -64,14 +64,15 @@ import { StarDistributionDonut } from './components/reports/StarDistributionDonu
 import { ResponseHealthGauge } from './components/reports/ResponseHealthGauge';
 import { AiSentimentTopicsCard } from './components/reports/AiSentimentTopicsCard';
 import { InfoTooltip } from './components/InfoTooltip';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-const DailyReviewTargetPage = lazy(() => import('./components/DailyReviewTargetPage').then(m => ({ default: m.DailyReviewTargetPage })));
-const TeamManagement = lazy(() => import('./components/TeamManagement').then(m => ({ default: m.TeamManagement })));
-const ReportsDashboard = lazy(() => import('./components/reports/ReportsDashboard').then(m => ({ default: m.ReportsDashboard })));
-const DeepAuditReportPage = lazy(() => import('./components/reports/DeepAuditReportPage').then(m => ({ default: m.DeepAuditReportPage })));
-const FacebookDashboard = lazy(() => import('./components/facebook/FacebookDashboard').then(m => ({ default: m.FacebookDashboard })));
-const ChatManager = lazy(() => import('./components/chat/ChatManager').then(m => ({ default: m.ChatManager })));
-const MapRankDashboard = lazy(() => import('./components/MapRankDashboard').then(m => ({ default: m.MapRankDashboard })));
+const DailyReviewTargetPage = lazyWithRetry(() => import('./components/DailyReviewTargetPage').then(m => ({ default: m.DailyReviewTargetPage })));
+const TeamManagement = lazyWithRetry(() => import('./components/TeamManagement').then(m => ({ default: m.TeamManagement })));
+const ReportsDashboard = lazyWithRetry(() => import('./components/reports/ReportsDashboard').then(m => ({ default: m.ReportsDashboard })));
+const DeepAuditReportPage = lazyWithRetry(() => import('./components/reports/DeepAuditReportPage').then(m => ({ default: m.DeepAuditReportPage })));
+const FacebookDashboard = lazyWithRetry(() => import('./components/facebook/FacebookDashboard').then(m => ({ default: m.FacebookDashboard })));
+const ChatManager = lazyWithRetry(() => import('./components/chat/ChatManager').then(m => ({ default: m.ChatManager })));
+const MapRankDashboard = lazyWithRetry(() => import('./components/MapRankDashboard').then(m => ({ default: m.MapRankDashboard })));
 import { getBusinessShiftedDate, isTodayBusinessDay as isToday, formatReviewTimestamp, formatLocalDate } from './utils/dateUtils';
 import { isItemAllowedForMember } from './utils/profileIsolation';
 import { parseStarRating } from './utils/reviewUtils';
