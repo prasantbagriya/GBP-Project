@@ -2108,6 +2108,59 @@ class GoogleBusinessController extends Controller
                 }
             }
 
+            // If 409 ALREADY_EXISTS, fetch the existing reply from Google and sync cache instead of failing
+            if ($response->status() === 409) {
+                $actualReviewId = $reviewId ?: basename($cleanReviewName);
+                try {
+                    $existingResp = Http::timeout(10)->connectTimeout(4)->withToken($token)
+                        ->get("https://mybusiness.googleapis.com/v4/{$cleanReviewName}");
+                    if ($existingResp->successful()) {
+                        $existingReply = $existingResp->json('reviewReply');
+                        if (is_array($existingReply) && ! empty($existingReply['comment'])) {
+                            $this->updateCachedReviewReply($locationParam, $actualReviewId, $existingReply);
+
+                            return [
+                                'success' => true,
+                                'alreadyReplied' => true,
+                                'reviewReply' => $existingReply,
+                            ];
+                        }
+                    } elseif ($existingResp->status() === 404) {
+                        $this->removeDeletedReviewFromCache($locationParam, $actualReviewId);
+
+                        return [
+                            'success' => false,
+                            'status' => 404,
+                            'error' => 'Review no longer exists on Google.',
+                        ];
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('Failed to sync existing reply after 409', [
+                        'reviewName' => $cleanReviewName,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+
+                // Mark locally as already replied so automated runs stop re-attempting duplicate PUTs
+                $placeholderReply = [
+                    'comment' => '[Reply already exists on Google]',
+                    'updateTime' => now()->toIso8601String(),
+                    'syncedFromConflict' => true,
+                ];
+                $this->updateCachedReviewReply($locationParam, $actualReviewId, $placeholderReply);
+
+                Log::info('Skipped duplicate review reply (409 ALREADY_EXISTS)', [
+                    'reviewName' => $cleanReviewName,
+                ]);
+
+                return [
+                    'success' => false,
+                    'status' => 409,
+                    'alreadyReplied' => true,
+                    'error' => 'A reply already exists on Google for this review.',
+                ];
+            }
+
             if ($response->status() === 404) {
                 $actualReviewId = $reviewId ?: basename($cleanReviewName);
                 $this->removeDeletedReviewFromCache($locationParam, $actualReviewId);
@@ -2648,7 +2701,8 @@ class GoogleBusinessController extends Controller
             default => '2 to 4 detailed, warm, and comprehensive sentences.',
         };
 
-        $instructions[] = "8. FORMAT & LENGTH: {$sentenceGuideline} Return ONLY the final reply text without quotation marks, markdown headings, or meta commentary.";
+        $instructions[] = '8. GOOGLE SPAM SAFETY: Never include website URLs, links, hashtags, promotional offers, or excessive emojis. Only mention phone numbers/emails on 1-3 star complaints when provided.';
+        $instructions[] = "9. FORMAT & LENGTH: {$sentenceGuideline} Return ONLY the final reply text without quotation marks, markdown headings, or meta commentary.";
 
         $prompt = implode("\n", $instructions);
 
@@ -2656,20 +2710,20 @@ class GoogleBusinessController extends Controller
         $ruleModel = ! empty($rules['model']) ? $rules['model'] : null;
         $configuredModel = $ruleModel ?: config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
         $modelsToTry = array_values(array_filter(array_unique([
-            'gemini-3.1-flash-lite',
-            'gemini-3.6-flash',
             $configuredModel,
+            'gemini-3.1-flash-lite',
             'gemini-2.5-flash',
             'gemini-3.5-flash-lite',
         ])));
 
         $thinkingBudget = isset($rules['thinkingBudget']) ? (int) $rules['thinkingBudget'] : 0;
         $temperature = isset($rules['temperature']) ? (float) $rules['temperature'] : 0.85;
+        $allowTemplateFallback = $enforceRules ? (bool) ($rules['allowTemplateFallback'] ?? false) : true;
 
         if (! empty($apiKey)) {
             foreach ($modelsToTry as $model) {
                 try {
-                    $response = Http::timeout(8)->connectTimeout(3)->withHeaders([
+                    $response = Http::timeout(12)->connectTimeout(4)->withHeaders([
                         'x-goog-api-key' => $apiKey,
                     ])->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
                         'contents' => [
@@ -2712,6 +2766,18 @@ class GoogleBusinessController extends Controller
                     continue;
                 }
             }
+        }
+
+        // When Gemini API is configured for automated replies, skip repetitive template fallbacks on transient AI outages
+        if ($enforceRules && ! empty($apiKey) && ! $allowTemplateFallback) {
+            return [
+                'eligible' => true,
+                'skipped' => true,
+                'reply' => '',
+                'fallback' => false,
+                'reason' => 'AI reply generation temporarily unavailable; skipped template fallback to avoid repetitive replies.',
+                'starNumber' => $starNumber,
+            ];
         }
 
         return [
@@ -2800,7 +2866,7 @@ class GoogleBusinessController extends Controller
      * Auto-reply to new incoming reviews for a specific Google Business Profile
      * using that profile's individual AI automation rules and settings.
      */
-    public function autoReplyForProfile(string $locationName, bool $force = false, int $limit = 20): array
+    public function autoReplyForProfile(string $locationName, bool $force = false, int $limit = 10): array
     {
         $accessToken = $this->getValidAccessToken();
         if (! $accessToken) {
@@ -2869,11 +2935,34 @@ class GoogleBusinessController extends Controller
                     $this->saveServerData($locKey, $cachePayload);
                     $this->saveServerData('gbp_reviews_'.md5($v4Name), $cachePayload);
                 } else {
-                    $reviews = $cachedData['reviews'] ?? [];
+                    Log::warning("autoReplyForProfile skipping {$locationName}: live Google fetch returned HTTP {$response->status()}");
+
+                    return [
+                        'success' => false,
+                        'enabled' => true,
+                        'locationName' => $locationName,
+                        'message' => "Skipped auto-reply for this cycle because live Google reviews fetch returned HTTP {$response->status()}.",
+                        'totalPending' => 0,
+                        'repliedCount' => 0,
+                        'skippedCount' => 0,
+                        'replies' => [],
+                        'skipped' => [],
+                    ];
                 }
             } catch (\Throwable $e) {
                 Log::warning("autoReplyForProfile live fetch failed for {$locationName}: ".$e->getMessage());
-                $reviews = $cachedData['reviews'] ?? [];
+
+                return [
+                    'success' => false,
+                    'enabled' => true,
+                    'locationName' => $locationName,
+                    'message' => 'Skipped auto-reply for this cycle because live Google reviews fetch timed out or failed.',
+                    'totalPending' => 0,
+                    'repliedCount' => 0,
+                    'skippedCount' => 0,
+                    'replies' => [],
+                    'skipped' => [],
+                ];
             }
         } else {
             $reviews = $cachedData['reviews'] ?? [];
@@ -2900,7 +2989,7 @@ class GoogleBusinessController extends Controller
         $businessName = $this->getLocationTitle($locationName) ?: 'our business';
         $minStarRating = (int) ($rules['minStarRating'] ?? 1);
         $replyToEmpty = (bool) ($rules['replyToEmptyReviews'] ?? true);
-        $delaySec = max(1, min((int) ($rules['delayBetweenRepliesSeconds'] ?? 3), 10));
+        $delaySec = max(1, min((int) ($rules['delayBetweenRepliesSeconds'] ?? 5), 10));
 
         $replied = [];
         $skipped = [];
@@ -2968,7 +3057,7 @@ class GoogleBusinessController extends Controller
                     'reviewId' => $reviewId,
                     'reviewerName' => $reviewerName,
                     'starRating' => $starNumber,
-                    'reason' => 'Failed to generate response text.',
+                    'reason' => $generationResult['reason'] ?? 'Failed to generate response text.',
                 ];
 
                 continue;
@@ -2989,16 +3078,19 @@ class GoogleBusinessController extends Controller
                 ];
                 $processedCount++;
 
-                // If more reviews remain, pause briefly to protect API quotas
+                // If more reviews remain, pause briefly to protect API quotas and avoid spam burst flags
                 if ($processedCount < $limit && $delaySec > 0) {
-                    sleep(min($delaySec, 2));
+                    sleep(min($delaySec, 5));
                 }
             } else {
                 $status = (int) ($publishResult['status'] ?? 0);
-                $failCount = (int) Cache::get($failKey, 0) + 1;
-                // If 403 (unauthorized/unverified) or 404 (review deleted), back off for 48 hours
-                $backoffHours = in_array($status, [403, 404]) ? 48 : 12;
-                Cache::put($failKey, $failCount, now()->addHours($backoffHours));
+                if (in_array($status, [403, 404, 409], true)) {
+                    // Stop retrying permanently deleted (404), already-replied (409), or unauthorized (403) items
+                    Cache::put($failKey, 3, now()->addDays(7));
+                } else {
+                    $failCount = (int) Cache::get($failKey, 0) + 1;
+                    Cache::put($failKey, $failCount, now()->addHours(12));
+                }
 
                 $skipped[] = [
                     'reviewId' => $reviewId,
@@ -4626,9 +4718,8 @@ class GoogleBusinessController extends Controller
         $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
         $configuredModel = config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
         $modelsToTry = array_values(array_filter(array_unique([
-            'gemini-3.1-flash-lite',
-            'gemini-3.6-flash',
             $configuredModel,
+            'gemini-3.1-flash-lite',
             'gemini-2.5-flash',
             'gemini-3.5-flash-lite',
         ])));
@@ -5537,9 +5628,8 @@ class GoogleBusinessController extends Controller
         $apiKey = config('services.gemini.api_key') ?: env('GEMINI_API_KEY');
         $primaryModel = config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
         $modelsToTry = array_values(array_filter(array_unique([
-            'gemini-3.1-flash-lite',
-            'gemini-3.6-flash',
             $primaryModel,
+            'gemini-3.1-flash-lite',
             'gemini-2.5-flash',
             'gemini-3.5-flash-lite',
         ])));
@@ -5759,7 +5849,8 @@ class GoogleBusinessController extends Controller
             'minStarRating' => 1,
             'replyToEmptyReviews' => true,
             'maxRepliesPerMinute' => 10,
-            'delayBetweenRepliesSeconds' => 3,
+            'delayBetweenRepliesSeconds' => 5,
+            'allowTemplateFallback' => false,
             'tone' => 'Warm & Courteous',
             'antiToxicityGuard' => true,
             'languageMatching' => true,

@@ -555,4 +555,120 @@ class SecurityAndBugFixesTest extends TestCase
         $this->assertContains('rev-keep', $cachedIds);
         $this->assertTrue(Cache::has('gbp_deleted_rev_'.md5('rev-to-delete')));
     }
+
+    public function test_auto_reply_skips_when_live_google_fetch_fails(): void
+    {
+        $locName = 'locations/fetch-fail-test';
+        $v4Name = 'accounts/12345/locations/fetch-fail-test';
+
+        Cache::forever('gbp_persistent_google_token', [
+            'access_token' => 'ya29.test-token',
+            'expires_in' => 3599,
+            'created' => time(),
+            'user_email' => 'admin@example.com',
+        ]);
+        Cache::forever('gbp_locations_'.md5('admin@example.com'), [
+            ['name' => $locName, 'v4Name' => $v4Name, 'title' => 'Fetch Fail Test'],
+        ]);
+        Cache::forever('gbp_reviews_'.md5($locName), [
+            'reviews' => [
+                [
+                    'reviewId' => 'stale-rev-1',
+                    'name' => "{$v4Name}/reviews/stale-rev-1",
+                    'reviewer' => ['displayName' => 'Stale User'],
+                    'starRating' => 'FIVE',
+                    'comment' => 'Old cached review',
+                    'reviewReply' => null,
+                ],
+            ],
+            'averageRating' => 5.0,
+            'totalReviewCount' => 1,
+        ]);
+
+        Http::fake([
+            'mybusiness.googleapis.com/v4/*/reviews*' => Http::response(['error' => ['message' => 'Timeout']], 503),
+            'mybusiness.googleapis.com/v4/*/reply' => Http::response(['comment' => 'Should never be called'], 200),
+        ]);
+
+        $response = $this->postJson('/api/gbp/reviews/auto-reply-new', [
+            'locationName' => $locName,
+            'force' => true,
+        ]);
+
+        $response->assertOk()
+            ->assertJson([
+                'success' => false,
+                'repliedCount' => 0,
+            ]);
+
+        Http::assertNotSent(fn ($req) => str_ends_with($req->url(), '/reply'));
+    }
+
+    public function test_publish_review_reply_syncs_existing_reply_on_409_conflict(): void
+    {
+        $locName = 'locations/conflict-test';
+        $v4Name = 'accounts/12345/locations/conflict-test';
+        $reviewId = 'rev-conflict-1';
+        $reviewName = "{$v4Name}/reviews/{$reviewId}";
+
+        Cache::forever('gbp_reviews_'.md5($locName), [
+            'reviews' => [
+                [
+                    'reviewId' => $reviewId,
+                    'name' => $reviewName,
+                    'reviewer' => ['displayName' => 'Pooja'],
+                    'starRating' => 'FIVE',
+                    'comment' => 'Great campus!',
+                    'reviewReply' => null,
+                ],
+            ],
+            'averageRating' => 5.0,
+            'totalReviewCount' => 1,
+        ]);
+
+        Http::fake([
+            "https://mybusiness.googleapis.com/v4/{$reviewName}/reply" => Http::response([
+                'error' => ['code' => 409, 'message' => 'Requested entity already exists', 'status' => 'ALREADY_EXISTS'],
+            ], 409),
+            "https://mybusiness.googleapis.com/v4/{$reviewName}" => Http::response([
+                'reviewId' => $reviewId,
+                'reviewReply' => [
+                    'comment' => 'Thank you Pooja for your kind words!',
+                    'updateTime' => '2026-12-18T10:00:00Z',
+                ],
+            ], 200),
+        ]);
+
+        $controller = app(GoogleBusinessController::class);
+        $result = $controller->publishReviewReplyDirect($reviewName, 'New duplicate attempt', $locName, $reviewId, 'ya29.test-token');
+
+        $this->assertTrue($result['success']);
+        $this->assertTrue($result['alreadyReplied']);
+        $this->assertSame('Thank you Pooja for your kind words!', $result['reviewReply']['comment']);
+
+        $updated = Cache::get('gbp_reviews_'.md5($locName));
+        $this->assertSame('Thank you Pooja for your kind words!', $updated['reviews'][0]['reviewReply']['comment']);
+    }
+
+    public function test_auto_reply_skips_template_fallback_when_gemini_fails_and_key_configured(): void
+    {
+        config(['services.gemini.api_key' => 'test-fake-gemini-key']);
+        Cache::forever('gemini_ai_enabled', true);
+
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response(['error' => ['code' => 503, 'message' => 'Overloaded']], 503),
+        ]);
+
+        $controller = app(GoogleBusinessController::class);
+        $result = $controller->generateAiReplyText(
+            ['comment' => 'Awesome teachers!', 'reviewerName' => 'Ravi', 'starRating' => 'FIVE'],
+            $controller->getDefaultAiRules(),
+            'Prince Academy',
+            true
+        );
+
+        $this->assertTrue($result['skipped']);
+        $this->assertSame('', $result['reply']);
+        $this->assertFalse($result['fallback']);
+    }
 }
