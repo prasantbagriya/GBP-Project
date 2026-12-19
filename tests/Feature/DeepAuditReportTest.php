@@ -6,6 +6,7 @@ use App\Models\ReviewReportItem;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
@@ -165,5 +166,68 @@ class DeepAuditReportTest extends TestCase
 
         $deepRes->assertOk()
             ->assertJsonPath('profiles.0.todayTarget', 11);
+    }
+
+    public function test_review_targets_carry_forward_standing_daily_target_into_new_week(): void
+    {
+        $admin = User::factory()->create([
+            'role' => 'admin',
+            'status' => 'active',
+        ]);
+        $hospitalMember = User::factory()->create([
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince Hospital, Sikar',
+        ]);
+
+        // Seed previous week with custom standing targets & staff assignment
+        $this->actingAs($admin)->postJson('/api/gbp/review-targets', [
+            'week' => '2026-12-14',
+            'targets' => [
+                'locations/hosp' => [
+                    'dailyTargets' => [5, 5, 6, 7, 8, 9, 9],
+                    'weeklyTarget' => 49,
+                    'verifiedReviews' => [4, 5, 6, 7, 8, 9, 0],
+                    'isVerified' => [true, true, true, true, true, true, false],
+                    'assignedMemberIds' => ['u_'.$hospitalMember->id],
+                    'hasCustomAssignment' => true,
+                ],
+                'locations/col' => [
+                    'dailyTargets' => [4, 4, 4, 4, 6, 6, 6],
+                    'weeklyTarget' => 34,
+                    'verifiedReviews' => [3, 3, 3, 3, 5, 0, 0],
+                    'isVerified' => [true, true, true, true, true, false, false],
+                ],
+            ],
+        ])->assertOk();
+
+        // Request next week with no saved record: must carry forward last daily target (9 & 6), not reset to 5
+        $adminNextWeek = $this->actingAs($admin)
+            ->getJson('/api/gbp/review-targets?week=2026-12-21');
+
+        $adminNextWeek->assertOk()
+            ->assertJsonPath('targets.locations/hosp.dailyTargets', [9, 9, 9, 9, 9, 9, 9])
+            ->assertJsonPath('targets.locations/hosp.weeklyTarget', 63)
+            ->assertJsonPath('targets.locations/hosp.verifiedReviews', [0, 0, 0, 0, 0, 0, 0])
+            ->assertJsonPath('targets.locations/hosp.isVerified', [false, false, false, false, false, false, false])
+            ->assertJsonPath('targets.locations/hosp.hasCustomAssignment', true)
+            ->assertJsonPath('targets.locations/col.dailyTargets', [6, 6, 6, 6, 6, 6, 6]);
+
+        // Non-admin member must only receive carried-forward target for their assigned location
+        Cache::forever('gbp_system_google_token', [
+            'access_token' => 'ya29.sys',
+            'user_email' => 'admin@example.com',
+        ]);
+        Cache::forever('gbp_locations_'.md5('admin@example.com'), [
+            ['name' => 'locations/hosp', 'v4Name' => 'accounts/1/locations/hosp', 'title' => 'Prince Hospital, Sikar'],
+            ['name' => 'locations/col', 'v4Name' => 'accounts/1/locations/col', 'title' => 'Prince College, Sikar'],
+        ]);
+
+        $memberNextWeek = $this->actingAs($hospitalMember)
+            ->getJson('/api/gbp/review-targets?week=2026-12-21');
+
+        $memberNextWeek->assertOk()
+            ->assertJsonPath('targets.locations/hosp.dailyTargets', [9, 9, 9, 9, 9, 9, 9])
+            ->assertJsonMissingPath('targets.locations/col');
     }
 }

@@ -742,7 +742,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     showNotice(`Assigned "${memberName}" to profile.`);
   };
 
-  // Smart Dynamic Rebalancing when a day is modified/verified
+  // Save delivered count and verification state without automatically altering daily targets
   const handleVerifyDayForProfile = (
     profileId: string,
     dayIdx: number,
@@ -754,51 +754,18 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const updatedVerified = [...current.verifiedReviews];
     const updatedIsVerified = [...current.isVerified];
-    const updatedDaily = [...current.dailyTargets];
 
     updatedVerified[dayIdx] = Math.max(0, deliveredCount);
     updatedIsVerified[dayIdx] = isVerifiedChecked;
 
-    // Past verified days remain locked
-    let totalVerified = 0;
-    const futureUnverifiedIndices: number[] = [];
-
-    for (let i = 0; i < 7; i++) {
-      if (updatedIsVerified[i]) {
-        totalVerified += updatedVerified[i];
-      } else if (i > dayIdx) {
-        futureUnverifiedIndices.push(i);
-      }
-    }
-
-    // Rebalance future days if available
-    if (futureUnverifiedIndices.length > 0) {
-      const remainingTargetNeeded = Math.max(0, current.weeklyTarget - totalVerified);
-      const remainingCount = futureUnverifiedIndices.length;
-
-      const base = Math.floor(remainingTargetNeeded / remainingCount);
-      let rem = remainingTargetNeeded % remainingCount;
-
-      futureUnverifiedIndices.forEach(fIdx => {
-        const extra = rem > 0 ? 1 : 0;
-        if (rem > 0) rem--;
-        updatedDaily[fIdx] = Math.max(0, base + extra);
-      });
-
-      const diff = deliveredCount - current.dailyTargets[dayIdx];
-      const note = diff >= 0
-        ? `Delivered ${deliveredCount} (+${diff} surplus). Remaining ${remainingCount} days reduced automatically!`
-        : `Delivered ${deliveredCount} (${diff} deficit). Remaining ${remainingCount} days increased by ${Math.abs(diff)} reviews to keep weekly target on track!`;
-      showNotice(note);
-    } else {
-      showNotice(`Updated ${DAY_NAMES[dayIdx].en}: ${deliveredCount} reviews recorded.`);
-    }
+    showNotice(
+      `Updated ${DAY_NAMES[dayIdx].en}: ${Math.max(0, deliveredCount)} reviews recorded${isVerifiedChecked ? ' (verified)' : ''}. Daily targets unchanged.`
+    );
 
     const updated = {
       ...targetsMap,
       [profileId]: {
         ...current,
-        dailyTargets: updatedDaily,
         verifiedReviews: updatedVerified,
         isVerified: updatedIsVerified
       }
@@ -806,7 +773,9 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     saveTargetConfigs(updated);
   };
 
-  // Update daily target for a specific profile & day
+  // Update daily target for a specific profile & day.
+  // When editing today's target, keep it standing across remaining unverified days of the week
+  // so tomorrow does not automatically jump to a different number until changed manually.
   const handleUpdateDailyTarget = (profileId: string, dayIdx: number, val: number) => {
     const safeVal = Math.max(0, Math.min(200, val));
     const current = targetsMap[profileId] || {
@@ -820,6 +789,14 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const updatedDaily = [...current.dailyTargets];
     updatedDaily[dayIdx] = safeVal;
+    const isEditingToday = weekOffset === 0 && dayIdx === currentDayIndex;
+    if (isEditingToday) {
+      for (let d = dayIdx + 1; d < 7; d++) {
+        if (!current.isVerified?.[d]) {
+          updatedDaily[d] = safeVal;
+        }
+      }
+    }
     const sumWeekly = updatedDaily.reduce((a, b) => a + b, 0);
 
     const updated = {

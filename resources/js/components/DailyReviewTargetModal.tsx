@@ -261,7 +261,14 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
       setWeeklyTarget(existingPlan.weeklyTarget || 35);
       setDays(existingPlan.days);
     } else {
-      initNewPlan(35, loadedMembers, false);
+      const defaultDays = buildDaysFromTargetConfig(
+        [5, 5, 5, 5, 5, 5, 5],
+        [0, 0, 0, 0, 0, 0, 0],
+        [false, false, false, false, false, false, false],
+        loadedMembers
+      );
+      setWeeklyTarget(35);
+      setDays(defaultDays);
     }
 
     // 3. Reconcile authoritative server targets for this week & profile
@@ -601,8 +608,7 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     showNotice(`Auto-generated daily targets (1-10 random/balanced) for ${target} weekly reviews.`);
   };
 
-  // ================= SMART AUTO-ADJUSTMENT LOGIC =================
-  // Rule from user: "modify kare to review piche ke din me change na ho aage ke din me vo kam jada apne aap adjust ho jaye"
+  // Update delivered reviews & verification status without auto-changing any day's target
   const handleUpdateDayVerification = (
     dayIndex: number, 
     newVerified: number, 
@@ -615,55 +621,13 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     currentDay.isVerified = isVerifiedChecked;
     updatedDays[dayIndex] = currentDay;
 
-    // Calculate total verified reviews so far across all verified days
-    let totalVerified = 0;
-    const unverifiedIndices: number[] = [];
-
-    updatedDays.forEach((d, idx) => {
-      if (d.isVerified) {
-        totalVerified += d.verifiedReviews;
-      } else if (idx > dayIndex) {
-        // Only future unverified days are eligible for rebalancing!
-        unverifiedIndices.push(idx);
-      }
-    });
-
-    // If there are future unverified days, rebalance the remaining target
-    if (unverifiedIndices.length > 0) {
-      const remainingTargetNeeded = Math.max(0, weeklyTarget - totalVerified);
-      const remainingCount = unverifiedIndices.length;
-
-      // Distribute remainingTargetNeeded among remaining unverified days
-      const baseShare = Math.floor(remainingTargetNeeded / remainingCount);
-      let rem = remainingTargetNeeded % remainingCount;
-
-      unverifiedIndices.forEach((fIdx) => {
-        const extra = rem > 0 ? 1 : 0;
-        if (rem > 0) rem--;
-        const newDayTarget = Math.max(0, baseShare + extra);
-        
-        updatedDays[fIdx] = {
-          ...updatedDays[fIdx],
-          targetReviews: newDayTarget,
-          memberAllocations: allocateMembersForDay(newDayTarget, members)
-        };
-      });
-
-      const diff = currentDay.verifiedReviews - currentDay.targetReviews;
-      const adjustMsg = diff >= 0
-        ? `Verified Day: Delivered ${currentDay.verifiedReviews} reviews (+${diff} surplus). Remaining ${remainingCount} days reduced automatically!`
-        : `Verified Day: Delivered ${currentDay.verifiedReviews} reviews (${diff} deficit). Remaining ${remainingCount} days increased by ${Math.abs(diff)} reviews to keep week target on track!`;
-      
-      showNotice(adjustMsg);
-    } else {
-      showNotice(`Updated ${currentDay.dayNameEn}: ${currentDay.verifiedReviews} reviews recorded.`);
-    }
+    showNotice(`Updated ${currentDay.dayNameEn}: ${currentDay.verifiedReviews} reviews recorded. Daily targets unchanged.`);
 
     setDays(updatedDays);
     savePlan(weeklyTarget, updatedDays);
   };
 
-  // Manual update of target reviews for a single day
+  // Manual update of target reviews for a single day (carries forward if editing today)
   const handleManualDayTargetChange = (dayIndex: number, newTarget: number) => {
     const updatedDays = [...days];
     const safeTarget = Math.max(0, newTarget);
@@ -672,6 +636,18 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
       targetReviews: safeTarget,
       memberAllocations: allocateMembersForDay(safeTarget, members)
     };
+    const isEditingToday = weekOffset === 0 && dayIndex === currentDayIndex;
+    if (isEditingToday) {
+      for (let d = dayIndex + 1; d < updatedDays.length; d++) {
+        if (!updatedDays[d].isVerified) {
+          updatedDays[d] = {
+            ...updatedDays[d],
+            targetReviews: safeTarget,
+            memberAllocations: allocateMembersForDay(safeTarget, members)
+          };
+        }
+      }
+    }
     
     // Recalculate weekly target sum
     const newWeeklyTotal = updatedDays.reduce((acc, d) => acc + d.targetReviews, 0);
@@ -1317,7 +1293,7 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
                   Day-by-Day Target & Verification (Monday ➔ Sunday)
                 </h4>
                 <p className="text-[11px] text-slate-500">
-                  Update actual reviews below: Past verified days are strictly preserved, while upcoming days auto-adjust!
+                  Update actual delivered reviews below. Daily targets never change automatically when verifying reviews.
                 </p>
               </div>
 

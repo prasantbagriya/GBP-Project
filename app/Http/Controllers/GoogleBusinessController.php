@@ -1103,6 +1103,98 @@ class GoogleBusinessController extends Controller
     }
 
     /**
+     * Load saved weekly targets and carry forward the latest standing daily target
+     * from the most recent prior week for any profile missing in the requested week.
+     *
+     * @param  array<string, mixed>|null  $currentWeekTargets
+     * @return array<string, mixed>
+     */
+    public static function getTargetsWithCarryForward(string $weekStartStr, ?array $currentWeekTargets = null): array
+    {
+        $storageKey = 'gbp_review_targets_'.$weekStartStr;
+        if ($currentWeekTargets === null) {
+            $cached = Cache::get($storageKey);
+            if (is_array($cached)) {
+                $currentWeekTargets = $cached;
+            } else {
+                try {
+                    $row = GbpSystemData::where('key', $storageKey)->first();
+                    $decoded = $row && is_string($row->value) ? json_decode($row->value, true) : null;
+                    $currentWeekTargets = is_array($decoded) ? $decoded : [];
+                } catch (\Throwable $e) {
+                    $currentWeekTargets = [];
+                }
+            }
+        }
+
+        $merged = $currentWeekTargets;
+
+        // Collect prior weeks strictly earlier than $weekStartStr from SQL, newest first
+        $priorRows = [];
+        try {
+            $priorRows = GbpSystemData::query()
+                ->where('key', 'like', 'gbp_review_targets_%')
+                ->where('key', '<', $storageKey)
+                ->orderByDesc('key')
+                ->limit(8)
+                ->get();
+        } catch (\Throwable $e) {
+            $priorRows = [];
+        }
+
+        $priorMaps = [];
+        foreach ($priorRows as $row) {
+            $decoded = is_string($row->value) ? json_decode($row->value, true) : null;
+            if (is_array($decoded) && ! empty($decoded)) {
+                $priorMaps[] = $decoded;
+            }
+        }
+
+        // Also check the immediately preceding week in Cache (covers cache-backed test environments)
+        try {
+            $prevWeekStart = Carbon::createFromFormat('Y-m-d', $weekStartStr, 'Asia/Kolkata')->subWeek()->toDateString();
+            $cachedPrev = Cache::get('gbp_review_targets_'.$prevWeekStart);
+            if (is_array($cachedPrev) && ! empty($cachedPrev)) {
+                array_unshift($priorMaps, $cachedPrev);
+            }
+        } catch (\Throwable $e) {
+        }
+
+        foreach ($priorMaps as $prevTargets) {
+            foreach ($prevTargets as $locKey => $prevConf) {
+                if (! is_array($prevConf)) {
+                    continue;
+                }
+                $locKeyStr = (string) $locKey;
+                if (self::resolveSavedTargetConfig($merged, $locKeyStr) !== null) {
+                    continue;
+                }
+
+                $prevDaily = is_array($prevConf['dailyTargets'] ?? null) ? array_values($prevConf['dailyTargets']) : [];
+                $standingDaily = 5;
+                for ($i = count($prevDaily) - 1; $i >= 0; $i--) {
+                    if (is_numeric($prevDaily[$i])) {
+                        $standingDaily = max(0, (int) $prevDaily[$i]);
+                        break;
+                    }
+                }
+
+                $merged[$locKeyStr] = [
+                    'weeklyTarget' => $standingDaily * 7,
+                    'dailyTargets' => array_fill(0, 7, $standingDaily),
+                    'verifiedReviews' => array_fill(0, 7, 0),
+                    'isVerified' => array_fill(0, 7, false),
+                    'assignedMemberIds' => is_array($prevConf['assignedMemberIds'] ?? null) ? $prevConf['assignedMemberIds'] : [],
+                    'hasCustomAssignment' => ! empty($prevConf['hasCustomAssignment']),
+                    'memberAssignments' => [],
+                ];
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
      * Get fallback review and rating data for a profile if Google v4 API returns 404 or unlinked
      */
     protected function getProfileFallbackData(string $locationParam, ?string $v4Name = null): ?array
@@ -6874,11 +6966,12 @@ class GoogleBusinessController extends Controller
             ]);
         }
 
-        // GET request: load saved targets and compute real delivery per authorized profile
+        // GET request: load saved targets (carrying forward prior week standing targets) and compute real delivery per authorized profile
         $rawSavedTargets = $this->getServerData($storageKey);
         if (! is_array($rawSavedTargets)) {
             $rawSavedTargets = [];
         }
+        $rawSavedTargets = self::getTargetsWithCarryForward($weekStartStr, $rawSavedTargets);
 
         // Construct dates for Monday (0) through Sunday (6)
         $weekDates = [];
@@ -7695,13 +7788,14 @@ class GoogleBusinessController extends Controller
 
         $locationFilter = trim((string) $request->query('location', 'all'));
 
-        $nowIst = Carbon::now($tz);
-        $weekStartStr = $nowIst->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
-        $todayDayIdx = ((int) $nowIst->dayOfWeekIso) - 1; // 0=Mon .. 6=Sun
+        $businessCarbon = Carbon::createFromFormat('Y-m-d', $todayDate, $tz);
+        $weekStartStr = $businessCarbon->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+        $todayDayIdx = ((int) $businessCarbon->dayOfWeekIso) - 1; // 0=Mon .. 6=Sun
         $savedTargets = $this->getServerData('gbp_review_targets_'.$weekStartStr);
         if (! is_array($savedTargets)) {
             $savedTargets = [];
         }
+        $savedTargets = self::getTargetsWithCarryForward($weekStartStr, $savedTargets);
 
         // Load latest cached multi-profile report for current baseline/totals
         $token = $this->getPersistentToken() ?? [];

@@ -176,6 +176,14 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     };
     const updatedDaily = [...(current.dailyTargets || [5, 5, 5, 5, 5, 5, 5])];
     updatedDaily[todayDayIdx] = safeVal;
+    const isTodayMode = selectedDateMode !== 'yesterday' && !reportData?.isHistorical;
+    if (isTodayMode) {
+      for (let d = todayDayIdx + 1; d < 7; d++) {
+        if (!current.isVerified?.[d]) {
+          updatedDaily[d] = safeVal;
+        }
+      }
+    }
     const updatedMap = {
       ...targetsMap,
       [targetKey]: {

@@ -112,6 +112,7 @@ class SendDailyReportNotification extends Command
                 : null;
             $savedTargets = is_array($decodedTargets) ? $decodedTargets : [];
         }
+        $savedTargets = GoogleBusinessController::getTargetsWithCarryForward($weekStartStr, $savedTargets);
 
         // 1. Prefer today's SQL ReviewReport items
         $sqlReport = ReviewReport::with('items')->whereDate('report_date', $todayDate)->first();
