@@ -1448,8 +1448,9 @@ class MapRankController extends Controller
         $configuredModel = config('services.gemini.model') ?: env('GEMINI_MODEL') ?: 'gemini-2.5-flash';
         $modelsToTry = array_values(array_filter(array_unique([
             $configuredModel,
+            'gemini-3.1-flash-lite',
             'gemini-2.5-flash',
-            'gemini-2.0-flash',
+            'gemini-3.5-flash-lite',
         ])));
 
         $aiResult = null;
