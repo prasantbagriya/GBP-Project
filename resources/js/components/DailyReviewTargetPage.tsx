@@ -1421,23 +1421,23 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full text-left text-xs whitespace-nowrap">
               <thead className="bg-slate-100/70 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
                 <tr>
-                  <th className="p-3 pl-4"># Rank</th>
-                  <th className="p-3">Branch / Location Profile</th>
-                  <th className="p-3 text-center">Average Rating</th>
-                  <th className="p-3 text-center">
+                  <th className="px-3 py-2.5 pl-4 whitespace-nowrap"># Rank</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Branch / Location Profile</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">Average Rating</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">
                     {activeViewDayIdx === currentDayIndex && weekOffset === 0 ? "Daily Target (Today)" : `${DAY_NAMES[activeViewDayIdx].en}'s Target`}
                   </th>
-                  <th className="p-3 text-center">
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">
                     {activeViewDayIdx === currentDayIndex && weekOffset === 0 ? "Delivered Today" : `Delivered (${DAY_NAMES[activeViewDayIdx].en})`}
                   </th>
-                  <th className="p-3 text-center">Target Met?</th>
-                  <th className="p-3 text-center">
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">Target Met?</th>
+                  <th className="px-3 py-2.5 text-center whitespace-nowrap">
                     {activeViewDayIdx === currentDayIndex && weekOffset === 0 ? "Progress (Before ➔ Total)" : "Delivery Progress"}
                   </th>
-                  <th className="p-3 text-right pr-4">Direct Link</th>
+                  <th className="px-3 py-2.5 text-right pr-4 whitespace-nowrap">Direct Link</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1465,34 +1465,34 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
                   return (
                     <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="p-3 pl-4 font-bold text-slate-400">
+                      <td className="px-3 py-2.5 pl-4 font-bold text-slate-400 whitespace-nowrap">
                         #{idx + 1}
                       </td>
 
-                      <td className="p-3">
-                        <div className="font-bold text-slate-800 text-xs sm:text-sm flex items-center gap-1.5 flex-wrap">
-                          <span>{p.title}</span>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <div className="font-bold text-slate-800 text-xs sm:text-sm flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
+                          <span className="whitespace-nowrap">{p.title}</span>
                           {getStaffBracketForProfile(p.id, p.title) && (
-                            <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                            <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 whitespace-nowrap shrink-0">
                               {getStaffBracketForProfile(p.id, p.title)}
                             </span>
                           )}
                         </div>
                         {p.address && (
-                          <div className="text-[11px] text-slate-400 truncate max-w-xs">{p.address}</div>
+                          <div className="text-[11px] text-slate-400 truncate max-w-xs whitespace-nowrap">{p.address}</div>
                         )}
                         {/* Assigned Staff Member Display / Selector */}
-                        <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                        <div className="flex items-center gap-1.5 mt-1 flex-nowrap whitespace-nowrap">
                           <Users className="w-3 h-3 text-slate-400 shrink-0" />
                           {conf.assignedMemberIds && conf.assignedMemberIds.length > 1 && (
-                            <span className="text-[10px] bg-emerald-100/70 text-emerald-800 border border-emerald-300 px-1.5 py-0.5 rounded font-bold">
+                            <span className="text-[10px] bg-emerald-100/70 text-emerald-800 border border-emerald-300 px-1.5 py-0.5 rounded font-bold whitespace-nowrap shrink-0">
                               {members.filter(m => conf.assignedMemberIds!.includes(m.id)).map(m => m.name).join(' & ') || getStaffBracketForProfile(p.id, p.title).replace(/^\(|\)$/g, '')}
                             </span>
                           )}
                           <select
                             value={conf.assignedMemberIds?.length === 1 && members.some(m => m.id === conf.assignedMemberIds![0]) ? conf.assignedMemberIds[0] : ''}
                             onChange={(e) => handleAssignMemberToProfile(p.id, e.target.value)}
-                            className="text-[10px] bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 text-slate-700 font-semibold cursor-pointer outline-none max-w-[160px] truncate"
+                            className="text-[10px] bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 text-slate-700 font-semibold cursor-pointer outline-none max-w-[160px] truncate shrink-0"
                             title="Assign or change staff member for this branch"
                           >
                             <option value="">All Branch Staff</option>
@@ -1503,35 +1503,35 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                             ))}
                           </select>
                           {getStaffPhoneForProfile(p.id, p.title) && (
-                            <span className="text-[10px] text-indigo-700 font-semibold bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 flex items-center gap-1">
-                              <Phone className="w-2.5 h-2.5 text-indigo-600" />
+                            <span className="text-[10px] text-indigo-700 font-semibold bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 flex items-center gap-1 whitespace-nowrap shrink-0">
+                              <Phone className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
                               {getStaffPhoneForProfile(p.id, p.title)}
                             </span>
                           )}
                         </div>
                       </td>
 
-                      <td className="p-3 text-center">
-                        <div className="inline-flex flex-col items-center">
-                          <span className="inline-flex items-center gap-1 font-bold text-amber-700 bg-amber-50 border border-amber-200/70 px-2 py-0.5 rounded-md">
-                            {p.averageRating} <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                        <div className="inline-flex flex-col items-center whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 font-bold text-amber-700 bg-amber-50 border border-amber-200/70 px-2 py-0.5 rounded-md whitespace-nowrap">
+                            {p.averageRating} <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
                           </span>
                           {ratingNum < 4.5 && (
-                            <span className="text-[9px] text-rose-600 font-bold mt-0.5">Priority Uplift</span>
+                            <span className="text-[9px] text-rose-600 font-bold mt-0.5 whitespace-nowrap">Priority Uplift</span>
                           )}
                         </div>
                       </td>
 
                       {/* Editable Daily Target */}
-                      <td className="p-3 text-center">
-                        <div className="inline-flex items-center justify-center gap-1">
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
                           <input
                             type="number"
                             min="0"
                             disabled={isDayLocked}
                             value={todayTarget}
                             onChange={(e) => handleUpdateDailyTarget(p.id, activeViewDayIdx, parseInt(e.target.value, 10) || 0)}
-                            className={`w-14 px-1.5 py-0.5 text-xs text-center rounded border font-bold outline-none ${
+                            className={`w-14 px-1.5 py-0.5 text-xs text-center rounded border font-bold outline-none shrink-0 ${
                               isDayLocked
                                 ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
                                 : 'bg-indigo-50/60 border-indigo-200 text-indigo-700 focus:border-indigo-600'
@@ -1539,7 +1539,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                             title={isDayLocked ? 'Past / verified day target is locked' : 'Edit daily target for this profile'}
                           />
                           {isDayLocked ? (
-                            <span title="Day is completed / locked">
+                            <span title="Day is completed / locked" className="shrink-0">
                               <Lock className="w-3 h-3 text-slate-400" />
                             </span>
                           ) : (
@@ -1547,7 +1547,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                               type="button"
                               onClick={() => handleUpdateDailyTarget(p.id, activeViewDayIdx, Math.floor(Math.random() * 10) + 1)}
                               title="Pick random 1–10 daily target"
-                              className="p-1 hover:bg-slate-100 rounded text-slate-400 hover:text-indigo-600 cursor-pointer"
+                              className="p-1 hover:bg-slate-100 rounded text-slate-400 hover:text-indigo-600 cursor-pointer shrink-0"
                             >
                               <Dices className="w-3.5 h-3.5" />
                             </button>
@@ -1556,21 +1556,21 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                       </td>
 
                       {/* Reviews Input / Sync */}
-                      <td className="p-3 text-center">
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                           <input
                             type="number"
                             min="0"
                             value={deliveredCount}
                             onChange={(e) => handleVerifyDayForProfile(p.id, activeViewDayIdx, parseInt(e.target.value) || 0, isVerified)}
-                            className={`w-13 px-1.5 py-0.5 text-xs text-center font-bold rounded border outline-none ${
+                            className={`w-13 px-1.5 py-0.5 text-xs text-center font-bold rounded border outline-none shrink-0 ${
                               isVerified ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-white border-slate-300'
                             }`}
                           />
                           <button
                             type="button"
                             onClick={() => handleVerifyDayForProfile(p.id, activeViewDayIdx, deliveredCount, !isVerified)}
-                            className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer transition-all ${
+                            className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer transition-all whitespace-nowrap shrink-0 ${
                               isVerified 
                                 ? 'bg-emerald-600 text-white' 
                                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200'
@@ -1583,8 +1583,8 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                       </td>
 
                       {/* Target Met Status with SVG Icons */}
-                      <td className="p-3 text-center">
-                        <span className={`inline-flex items-center gap-1 font-bold text-[11px] px-2.5 py-1 rounded-full ${
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                        <span className={`inline-flex items-center gap-1 font-bold text-[11px] px-2.5 py-1 rounded-full whitespace-nowrap ${
                           isMet 
                             ? diff > 0 
                               ? 'bg-amber-100 text-amber-800' 
@@ -1594,18 +1594,18 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                           {isMet ? (
                             diff > 0 ? (
                               <>
-                                <Flame className="w-3.5 h-3.5 text-amber-600 fill-amber-500" />
+                                <Flame className="w-3.5 h-3.5 text-amber-600 fill-amber-500 shrink-0" />
                                 <span>+{diff} Exceeded</span>
                               </>
                             ) : (
                               <>
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                                 <span>Target Met</span>
                               </>
                             )
                           ) : (
                             <>
-                              <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                              <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                               <span>{Math.abs(diff)} Short</span>
                             </>
                           )}
@@ -1613,20 +1613,20 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                       </td>
 
                       {/* Before ➔ Total Comparison / Progress */}
-                      <td className="p-3 text-center text-xs">
+                      <td className="px-3 py-2.5 text-center text-xs whitespace-nowrap">
                         {isToday ? (
-                          <>
+                          <div className="inline-flex items-center gap-1 whitespace-nowrap">
                             <span className="text-slate-500">{p.beforeTodayReviews}</span>
-                            <span className="text-slate-300 mx-1">➔</span>
+                            <span className="text-slate-300">➔</span>
                             <strong className="text-indigo-700 font-bold">{p.totalReviews}</strong>
                             {deliveredCount > 0 && (
-                              <span className="text-[10px] text-emerald-600 font-bold ml-1">
+                              <span className="text-[10px] text-emerald-600 font-bold">
                                 (+{deliveredCount} new)
                               </span>
                             )}
-                          </>
+                          </div>
                         ) : (
-                          <div className="flex flex-col items-center">
+                          <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                             <span className="font-semibold text-slate-700">
                               {deliveredCount > 0 ? (
                                 <span className="text-emerald-700 font-bold">+{deliveredCount} delivered</span>
@@ -1634,22 +1634,23 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                                 <span className="text-slate-400">0 delivered</span>
                               )}
                             </span>
-                            <span className="text-[10px] text-slate-400">Total: {p.totalReviews}</span>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-[10px] text-slate-500">Total: {p.totalReviews}</span>
                           </div>
                         )}
                       </td>
 
                       {/* Direct Link */}
-                      <td className="p-3 text-right pr-4">
+                      <td className="px-3 py-2.5 text-right pr-4 whitespace-nowrap">
                         {p.reviewLink ? (
                           <a
                             href={p.reviewLink}
                             target="_blank"
                             rel="noreferrer"
-                            className="text-indigo-600 hover:underline font-semibold text-[11px] inline-flex items-center gap-1"
+                            className="text-indigo-600 hover:underline font-semibold text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
                           >
                             <span>Link</span>
-                            <ExternalLink className="w-3 h-3" />
+                            <ExternalLink className="w-3 h-3 shrink-0" />
                           </a>
                         ) : (
                           <span className="text-slate-300 text-xs">—</span>
