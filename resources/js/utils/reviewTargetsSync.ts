@@ -5,6 +5,8 @@ export interface TargetConfigLike {
   isVerified?: boolean[];
   assignedMemberIds?: string[];
   hasCustomAssignment?: boolean;
+  resolvedAssignedStaff?: string[];
+  resolvedAssignedStaffPhone?: string;
   memberAssignments?: Record<number, Array<{ memberId: string; memberName: string; count: number }>>;
 }
 
@@ -15,6 +17,18 @@ export interface LocationIdentifierLike {
 }
 
 export const TARGETS_UPDATED_EVENT = 'gbp_targets_updated';
+export const TARGETS_SYNC_ERROR_EVENT = 'gbp_targets_sync_error';
+
+/**
+ * Normalize database user IDs consistently (`18` -> `u_18`) and drop temporary `rt_` IDs.
+ */
+export function normalizeTargetMemberId(id: string): string {
+  const trimmed = String(id || '').trim();
+  if (!trimmed || trimmed.startsWith('rt_') || trimmed === 'm1' || trimmed === 'm2' || trimmed === 'm3') {
+    return '';
+  }
+  return /^\d+$/.test(trimmed) ? `u_${trimmed}` : trimmed;
+}
 const STORAGE_PREFIX = 'gbp_review_targets_map_';
 const PENDING_TS_PREFIX = 'gbp_review_targets_pending_ts_';
 const PENDING_WINDOW_MS = 6000;
@@ -185,6 +199,32 @@ export async function fetchTargetsFromServer(weekStartStr: string): Promise<{
   }
 }
 
+export function emitTargetsSyncError(weekStartStr: string, message: string, status: number = 0): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(TARGETS_SYNC_ERROR_EVENT, {
+        detail: { week: weekStartStr, message, status },
+      })
+    );
+  } catch {}
+}
+
+/**
+ * Strip server-computed display helper fields before saving targets back to backend/localStorage.
+ */
+function stripReadOnlyDisplayFields<T extends TargetConfigLike>(targetsMap: Record<string, T>): Record<string, T> {
+  const cleaned: Record<string, T> = {};
+  for (const [k, conf] of Object.entries(targetsMap || {})) {
+    if (!conf || typeof conf !== 'object') continue;
+    const copy = { ...conf };
+    delete copy.resolvedAssignedStaff;
+    delete copy.resolvedAssignedStaffPhone;
+    cleaned[k] = copy;
+  }
+  return cleaned;
+}
+
 /**
  * Persist targets locally immediately, notify same-tab listeners, and queue an ordered POST to the server.
  */
@@ -192,6 +232,7 @@ export function syncTargetsToServer(
   weekStartStr: string,
   targetsMap: Record<string, any>
 ): Promise<Record<string, any> | null> {
+  const cleanPayloadTargets = stripReadOnlyDisplayFields(targetsMap);
   writeLocalTargetsMap(weekStartStr, targetsMap);
   setPendingSyncTs(weekStartStr, Date.now());
   pendingCounts.set(weekStartStr, (pendingCounts.get(weekStartStr) || 0) + 1);
@@ -204,7 +245,7 @@ export function syncTargetsToServer(
       try {
         const payload = JSON.stringify({
           week: weekStartStr,
-          targets: targetsMap,
+          targets: cleanPayloadTargets,
         });
         const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content;
         const headers: Record<string, string> = {
@@ -224,7 +265,10 @@ export function syncTargetsToServer(
         });
 
         if (!res.ok) {
-          console.error(`Failed to sync review targets (HTTP ${res.status})`);
+          const errJson = await res.json().catch(() => null);
+          const msg = errJson?.error || errJson?.message || `Failed to save targets (HTTP ${res.status})`;
+          console.error(`Failed to sync review targets (HTTP ${res.status}):`, msg);
+          emitTargetsSyncError(weekStartStr, msg, res.status);
           return null;
         }
 
@@ -238,9 +282,11 @@ export function syncTargetsToServer(
           }
           return data.targets as Record<string, any>;
         }
+        emitTargetsSyncError(weekStartStr, 'Unexpected response while saving targets.', res.status);
         return null;
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed to sync review targets to server:', err);
+        emitTargetsSyncError(weekStartStr, err?.message || 'Network error while saving targets.', 0);
         return null;
       } finally {
         const remaining = Math.max(0, (pendingCounts.get(weekStartStr) || 1) - 1);

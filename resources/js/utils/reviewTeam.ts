@@ -23,7 +23,32 @@ export interface ReviewTeamMember {
 export const OFFICIAL_REVIEW_TEAM: ReviewTeamMember[] = [];
 
 let runtimeTeamMembers: ReviewTeamMember[] = [];
+let runtimeTeamMembersLoaded = false;
 const runtimeProfileStaffMap = new Map<string, ReviewTeamMember[]>();
+
+export function isRuntimeTeamMembersLoaded(): boolean {
+  return runtimeTeamMembersLoaded;
+}
+
+export function resolveLocationSlug(text: string): string | null {
+  const t = (text || '').toLowerCase().trim();
+  if (!t) return null;
+  if (t.includes('sainik')) return 'sainik';
+  if (t.includes('floreto')) return 'floreto';
+  if (t.includes('guest')) return 'guest_house';
+  if (t.includes('hospital')) return 'hospital';
+  if (t.includes('medical') || t.includes('minauti')) return 'medical';
+  if (t.includes('nda') && !t.includes('defence')) return 'nda';
+  if (t.includes('defence') || t.includes('pda')) return 'defence';
+  if (t.includes('lotus')) return 'lotus';
+  if (t.includes('jaipur')) return 'jaipur';
+  if (t.includes('prime') || t.includes('rahul')) return 'prime';
+  if (t.includes('piprali')) return 'piprali';
+  if (t.includes('rbse')) return 'rbse_palwas';
+  if (t.includes('college') && !t.includes('medical')) return 'college';
+  if (t.includes('academy') && !t.includes('nda') && !t.includes('defence')) return 'academy';
+  return null;
+}
 
 function splitAssignedWings(raw: string): string[] {
   const trimmed = raw.trim();
@@ -46,6 +71,7 @@ function splitAssignedWings(raw: string): string[] {
 
 export function setRuntimeTeamMembers(apiMembers: any[]): void {
   if (!Array.isArray(apiMembers)) return;
+  runtimeTeamMembersLoaded = true;
   runtimeTeamMembers = apiMembers
     .filter((m) => m && m.status !== 'inactive' && m.role !== 'admin' && m.name)
     .map((m) => {
@@ -80,6 +106,7 @@ export function registerProfileStaffMetadata(locations: any[]): void {
   for (const loc of locations) {
     const titleKey = String(loc?.title || '').toLowerCase().trim();
     const idKey = String(loc?.id || loc?.name || '').toLowerCase().trim();
+    const v4Key = String(loc?.v4Name || '').toLowerCase().trim();
     const staffNames: string[] = Array.isArray(loc?.assignedStaff) ? loc.assignedStaff : [];
     const staffPhones = String(loc?.assignedStaffPhone || '')
       .split(',')
@@ -102,6 +129,11 @@ export function registerProfileStaffMetadata(locations: any[]): void {
       });
       if (titleKey) runtimeProfileStaffMap.set(titleKey, entries);
       if (idKey) runtimeProfileStaffMap.set(idKey, entries);
+      if (v4Key) runtimeProfileStaffMap.set(v4Key, entries);
+    } else {
+      if (titleKey) runtimeProfileStaffMap.delete(titleKey);
+      if (idKey) runtimeProfileStaffMap.delete(idKey);
+      if (v4Key) runtimeProfileStaffMap.delete(v4Key);
     }
   }
 }
@@ -113,9 +145,10 @@ export function getAssignedStaffMembersForProfile(titleOrId: string = ''): Revie
   const s = (titleOrId || '').toLowerCase().trim();
   if (!s) return [];
 
-  // Prefer live Team Management assignments when available
-  if (runtimeTeamMembers.length > 0) {
-    const dynamicMatches = runtimeTeamMembers.filter((m) => {
+  // Prefer live Team Management assignments when loaded; never resurrect stale metadata if empty
+  if (runtimeTeamMembersLoaded) {
+    const sSlug = resolveLocationSlug(s);
+    return runtimeTeamMembers.filter((m) => {
       if (!m.wingName) return false;
       const wings = m.wingName
         .toLowerCase()
@@ -123,15 +156,17 @@ export function getAssignedStaffMembersForProfile(titleOrId: string = ''): Revie
         .map((w) => w.trim())
         .filter(Boolean);
       for (const w of wings) {
+        const wSlug = resolveLocationSlug(w);
+        if (sSlug && wSlug) {
+          if (sSlug === wSlug) return true;
+          continue;
+        }
         if (s === w || s.includes(w) || w.includes(s)) return true;
         const wTokens = w.split(/[\s,\-\(\)\/]+/).filter((k) => k.length >= 3);
         if (wTokens.length > 0 && wTokens.every((kw) => s.includes(kw))) return true;
       }
       return false;
     });
-    if (dynamicMatches.length > 0) {
-      return dynamicMatches;
-    }
   }
 
   const exact = runtimeProfileStaffMap.get(s);

@@ -74,48 +74,6 @@ class User extends Authenticatable
             return $hasLocationSuffix ? [$rawWing] : $parts;
         }
 
-        // Auto-detect based on member name or email
-        $nameLower = strtolower($this->name.' '.$this->email);
-        if (str_contains($nameLower, 'sainik') || str_contains($nameLower, 'vineet')) {
-            return ['Prince Sainik School'];
-        }
-        if (str_contains($nameLower, 'piprali') || str_contains($nameLower, 'abhishek')) {
-            return ['PCP Piprali Road'];
-        }
-        if (str_contains($nameLower, 'hospital') || str_contains($nameLower, 'aditya')) {
-            return ['Prince Hospital'];
-        }
-        if (str_contains($nameLower, 'floreto')) {
-            return ['Floreto World School, Sikar'];
-        }
-        if (str_contains($nameLower, 'medical') || str_contains($nameLower, 'minauti')) {
-            return ['Prince Medical College'];
-        }
-        if (str_contains($nameLower, 'kajla') || (str_contains($nameLower, 'college') && ! str_contains($nameLower, 'medical'))) {
-            return ['Prince College Sikar'];
-        }
-        if (str_contains($nameLower, 'nda') && ! str_contains($nameLower, 'defence')) {
-            return ['Prince NDA Academy - NDA (UPSC + SSB)'];
-        }
-        if (str_contains($nameLower, 'defence') || str_contains($nameLower, 'pda') || str_contains($nameLower, 'nitesh')) {
-            return ['Prince Defence Academy'];
-        }
-        if (str_contains($nameLower, 'jaipur')) {
-            return ['PCP Jaipur'];
-        }
-        if (str_contains($nameLower, 'academy') || str_contains($nameLower, 'fdo')) {
-            return ['Prince Academy of Higher Education'];
-        }
-        if (str_contains($nameLower, 'prime') || str_contains($nameLower, 'rahul')) {
-            return ['PCP Sikar (Prime Branch)'];
-        }
-        if (str_contains($nameLower, 'rbse') || str_contains($nameLower, 'santosh')) {
-            return ['Prince RBSE School - Palwas Road Campus'];
-        }
-        if (str_contains($nameLower, 'lotus')) {
-            return ['Prince Lotus Valley School - Palwas Road Campus'];
-        }
-
         return [];
     }
 
@@ -132,6 +90,9 @@ class User extends Authenticatable
         }
         if (str_contains($t, 'floreto')) {
             return 'floreto';
+        }
+        if (str_contains($t, 'guest')) {
+            return 'guest_house';
         }
         if (str_contains($t, 'hospital')) {
             return 'hospital';

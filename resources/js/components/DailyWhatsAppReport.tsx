@@ -36,16 +36,15 @@ import {
   fetchTargetsFromServer,
   findTargetMapKey,
   mergeServerAndLocalTargets,
+  normalizeTargetMemberId,
   readLocalTargetsMap,
   resolveTargetConfig,
-  syncTargetsToServer,
   writeLocalTargetsMap,
 } from '../utils/reviewTargetsSync';
 import { 
   getAssignedStaffBracket, 
   getAssignedStaffPhone, 
   formatPhoneWithPlus91, 
-  OFFICIAL_REVIEW_TEAM,
   registerProfileStaffMetadata,
   setRuntimeTeamMembers 
 } from '../utils/reviewTeam';
@@ -96,17 +95,16 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [customNote, setCustomNote] = useState('');
   const [targetPhone, setTargetPhone] = useState('');
   const [savedPhoneNumbers, setSavedPhoneNumbers] = useState<string[]>(() => {
-    const teamPhones = OFFICIAL_REVIEW_TEAM.map(m => m.phone).filter(Boolean);
     try {
       const stored = localStorage.getItem('gbp_whatsapp_saved_phones');
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return Array.from(new Set([...teamPhones, ...parsed]));
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)));
         }
       }
     } catch {}
-    return teamPhones;
+    return [];
   });
   const [newPhoneInput, setNewPhoneInput] = useState('');
   const [showAddPhone, setShowAddPhone] = useState(false);
@@ -133,16 +131,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [savingBaseline, setSavingBaseline] = useState(false);
 
   // Synced team members & per-profile target assignments
-  const [teamMembers, setTeamMembers] = useState<Array<{ id: string; name: string; phone?: string }>>(() => {
-    try {
-      const stored = localStorage.getItem('gbp_global_target_members');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
+  const [teamMembers, setTeamMembers] = useState<Array<{ id: string; name: string; phone?: string }>>([]);
+  const [teamApiLoaded, setTeamApiLoaded] = useState(false);
+  const [istTick, setIstTick] = useState(0);
   const [targetsMap, setTargetsMap] = useState<Record<string, {
     weeklyTarget?: number;
     dailyTargets?: number[];
@@ -150,6 +141,8 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     isVerified?: boolean[];
     assignedMemberIds?: string[];
     hasCustomAssignment?: boolean;
+    resolvedAssignedStaff?: string[];
+    resolvedAssignedStaffPhone?: string;
   }>>({});
 
   const effectiveCal = useMemo(() => {
@@ -159,42 +152,10 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         : getBusinessIstCalendarInfo(-1);
     }
     return getBusinessIstCalendarInfo(0);
-  }, [selectedDateMode, reportData?.isHistorical, reportData?.reportDate]);
+  }, [selectedDateMode, reportData?.isHistorical, reportData?.reportDate, istTick]);
 
   const todayDayIdx = effectiveCal.dayIdx;
   const currentWeekStartStr = effectiveCal.weekStartStr;
-
-  const handleUpdateDailyTarget = async (profileId: string, val: number) => {
-    const safeVal = Math.max(0, Math.min(200, val));
-    const targetKey = findTargetMapKey(targetsMap, profileId) || profileId;
-    const current = targetsMap[targetKey] || {
-      weeklyTarget: 35,
-      dailyTargets: [5, 5, 5, 5, 5, 5, 5],
-      verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
-      isVerified: [false, false, false, false, false, false, false],
-      assignedMemberIds: [],
-    };
-    const updatedDaily = [...(current.dailyTargets || [5, 5, 5, 5, 5, 5, 5])];
-    updatedDaily[todayDayIdx] = safeVal;
-    const isTodayMode = selectedDateMode !== 'yesterday' && !reportData?.isHistorical;
-    if (isTodayMode) {
-      for (let d = todayDayIdx + 1; d < 7; d++) {
-        if (!current.isVerified?.[d]) {
-          updatedDaily[d] = safeVal;
-        }
-      }
-    }
-    const updatedMap = {
-      ...targetsMap,
-      [targetKey]: {
-        ...current,
-        dailyTargets: updatedDaily,
-        weeklyTarget: updatedDaily.reduce((a, b) => a + b, 0),
-      },
-    };
-    setTargetsMap(updatedMap);
-    await syncTargetsToServer(currentWeekStartStr, updatedMap);
-  };
 
   useEffect(() => {
     const loadAssignments = async () => {
@@ -204,22 +165,27 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       }
 
       try {
-        const res = await fetch('/api/team/members', {
+        const res = await fetch(`/api/team/members?_t=${Date.now()}`, {
+          cache: 'no-store',
           headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
         });
         if (res.ok) {
           const data = await res.json();
           if (data.success && Array.isArray(data.members)) {
             setRuntimeTeamMembers(data.members);
-            setTeamMembers(
-              data.members
-                .filter((m: any) => m && m.status !== 'inactive' && m.name)
-                .map((m: any) => ({
-                  id: 'u_' + m.id,
-                  name: String(m.name).trim(),
-                  phone: m.phone ? String(m.phone).trim() : undefined,
-                }))
-            );
+            setTeamApiLoaded(true);
+            const activeMembers = data.members
+              .filter((m: any) => m && m.status !== 'inactive' && m.name)
+              .map((m: any) => ({
+                id: 'u_' + m.id,
+                name: String(m.name).trim(),
+                phone: m.phone ? String(m.phone).trim() : undefined,
+                role: m.role === 'admin' ? 'Admin' : 'Team Member',
+              }));
+            setTeamMembers(activeMembers.map(({ id, name, phone }: any) => ({ id, name, phone })));
+            try {
+              localStorage.setItem('gbp_global_target_members', JSON.stringify(activeMembers));
+            } catch {}
           }
         }
       } catch {}
@@ -240,36 +206,50 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       }
     };
 
+    const handleTeamChanged = () => {
+      loadAssignments();
+      fetchReportData(false, selectedDateMode);
+    };
+
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
+        setIstTick(t => t + 1);
         loadAssignments();
       }
     };
 
     loadAssignments();
     window.addEventListener(TARGETS_UPDATED_EVENT, handleTargetsEvent);
-    window.addEventListener('gbp_team_updated', loadAssignments);
+    window.addEventListener('gbp_team_updated', handleTeamChanged);
     window.addEventListener('storage', loadAssignments);
-    window.addEventListener('focus', loadAssignments);
+    window.addEventListener('focus', handleVisibility);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener(TARGETS_UPDATED_EVENT, handleTargetsEvent);
-      window.removeEventListener('gbp_team_updated', loadAssignments);
+      window.removeEventListener('gbp_team_updated', handleTeamChanged);
       window.removeEventListener('storage', loadAssignments);
-      window.removeEventListener('focus', loadAssignments);
+      window.removeEventListener('focus', handleVisibility);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [currentWeekStartStr]);
+  }, [currentWeekStartStr, selectedDateMode]);
 
   const getReportStaffBracket = (loc: ProfileReportItem): string => {
     const conf = resolveTargetConfig(targetsMap, loc);
     if (conf?.hasCustomAssignment) {
-      if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
+      const normalizedIds = (conf.assignedMemberIds || [])
+        .map(id => normalizeTargetMemberId(id))
+        .filter(Boolean);
+      if (normalizedIds.length === 0) {
         return '';
       }
-      const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
-      if (assigned.length > 0) {
-        return `(${assigned.map(m => m.name.replace(/\s*\([^)]*\)\s*$/, '').trim() || m.name).join(', ')})`;
+      if (teamApiLoaded) {
+        const assigned = teamMembers.filter(m => normalizedIds.includes(m.id));
+        return assigned.length > 0
+          ? `(${assigned.map(m => m.name.replace(/\s*\([^)]*\)\s*$/, '').trim() || m.name).join(', ')})`
+          : '';
+      }
+      if (Array.isArray(conf.resolvedAssignedStaff) && conf.resolvedAssignedStaff.length > 0) {
+        return `(${conf.resolvedAssignedStaff.join(', ')})`;
       }
       return '';
     }
@@ -279,11 +259,20 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const getReportStaffPhone = (loc: ProfileReportItem): string => {
     const conf = resolveTargetConfig(targetsMap, loc);
     if (conf?.hasCustomAssignment) {
-      if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
+      const normalizedIds = (conf.assignedMemberIds || [])
+        .map(id => normalizeTargetMemberId(id))
+        .filter(Boolean);
+      if (normalizedIds.length === 0) {
         return '';
       }
-      const assigned = teamMembers.filter(m => conf.assignedMemberIds!.includes(m.id));
-      return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
+      if (teamApiLoaded) {
+        const assigned = teamMembers.filter(m => normalizedIds.includes(m.id));
+        return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
+      }
+      if (typeof conf.resolvedAssignedStaffPhone === 'string' && conf.resolvedAssignedStaffPhone.trim() !== '') {
+        return conf.resolvedAssignedStaffPhone;
+      }
+      return '';
     }
     return getAssignedStaffPhone(loc.title);
   };
@@ -1226,20 +1215,18 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                   : Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0));
                                 const shortfall = Math.max(0, dayTarget - delivered);
                                 return (
-                                  <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5 text-[11px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigateTab ? onNavigateTab('reviewTargets') : setShowTargetModal(true)}
+                                    className="inline-flex items-center gap-1.5 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-lg px-2 py-0.5 text-[11px] cursor-pointer transition-colors"
+                                    title="Target is locked to All Profiles Review Targets & Delivery. Click to edit there."
+                                  >
                                     <span className="text-slate-500 font-semibold">Target:</span>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      value={dayTarget}
-                                      onChange={(e) => handleUpdateDailyTarget(loc.id, parseInt(e.target.value, 10) || 0)}
-                                      className="w-11 px-1 py-0.5 text-center bg-white border border-slate-300 rounded font-bold text-indigo-700 outline-none focus:border-indigo-500"
-                                      title="Edit today's daily target"
-                                    />
+                                    <span className="font-bold text-indigo-700">{dayTarget}</span>
                                     <span className={`font-bold ${shortfall > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                                      {shortfall > 0 ? `${shortfall} Short` : 'Met ✓'}
+                                      {shortfall > 0 ? `· ${shortfall} Short` : '· Met ✓'}
                                     </span>
-                                  </div>
+                                  </button>
                                 );
                               })()}
                             </div>

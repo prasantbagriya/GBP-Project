@@ -14,6 +14,7 @@ use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -28,6 +29,18 @@ class GoogleBusinessController extends Controller
     protected Client $client;
 
     protected bool $allowConsoleSystemToken = false;
+
+    /**
+     * Request-level cache of active non-admin team members used to map branch staff.
+     *
+     * @var Collection<int, User>|null
+     */
+    protected static ?Collection $assignedDbUsersCache = null;
+
+    public static function clearAssignedDbUsersCache(): void
+    {
+        self::$assignedDbUsersCache = null;
+    }
 
     public function setConsoleSystemAccess(bool $allowed = true): void
     {
@@ -886,21 +899,22 @@ class GoogleBusinessController extends Controller
         }
 
         try {
-            static $cachedMembers = null;
-            if ($cachedMembers === null) {
-                $cachedMembers = User::query()
+            if (self::$assignedDbUsersCache === null) {
+                self::$assignedDbUsersCache = User::query()
                     ->where(function ($q) {
                         $q->whereNull('role')->orWhere('role', '!=', 'admin');
                     })
                     ->where(function ($q) {
                         $q->whereNull('status')->orWhere('status', '!=', 'inactive');
                     })
+                    ->whereNotNull('assigned_wing')
+                    ->where('assigned_wing', '!=', '')
                     ->orderBy('id')
                     ->get();
             }
 
             $matched = [];
-            foreach ($cachedMembers as $member) {
+            foreach (self::$assignedDbUsersCache as $member) {
                 if ($member->canAccessLocation($title)) {
                     $matched[] = $member;
                 }
@@ -913,59 +927,45 @@ class GoogleBusinessController extends Controller
     }
 
     /**
-     * Get permanent assigned staff members for a wing/profile
+     * Format a raw phone string consistently with +91 prefix.
+     */
+    protected static function formatIndianPhone(?string $rawPhone): string
+    {
+        $rawPhone = trim((string) $rawPhone);
+        if ($rawPhone === '') {
+            return '';
+        }
+
+        $digits = preg_replace('/\D+/', '', $rawPhone);
+        if (strlen($digits) === 12 && str_starts_with($digits, '91')) {
+            $digits = substr($digits, 2);
+        } elseif (strlen($digits) === 11 && str_starts_with($digits, '0')) {
+            $digits = substr($digits, 1);
+        }
+
+        if (strlen($digits) === 10) {
+            return '+91 '.substr($digits, 0, 5).' '.substr($digits, 5);
+        }
+
+        return str_starts_with($rawPhone, '+') ? $rawPhone : '+91 '.$rawPhone;
+    }
+
+    /**
+     * Get permanent assigned staff members for a wing/profile strictly from active DB users.
      */
     public static function getPermanentAssignedStaff(string $title): array
     {
         $dbUsers = self::getAssignedDbUsersForTitle($title);
-        if (! empty($dbUsers)) {
-            return array_values(array_filter(array_map(function (User $u): string {
-                $name = trim((string) $u->name);
-                $stripped = trim((string) preg_replace('/\s*\([^)]*\)\s*$/', '', $name));
-
-                return $stripped !== '' ? $stripped : $name;
-            }, $dbUsers)));
+        if (empty($dbUsers)) {
+            return [];
         }
 
-        $lower = strtolower($title);
-        if (str_contains($lower, 'prime')) {
-            return ['Rahul Ji Mishra', 'Rahul ji Reviews'];
-        }
-        if (str_contains($lower, 'hospital')) {
-            return ['Aditya Mehrotra'];
-        }
-        if (str_contains($lower, 'floreto')) {
-            return ['Floreto reviews PEH'];
-        }
-        if (str_contains($lower, 'medical')) {
-            return ['minautitiwari'];
-        }
-        if (str_contains($lower, 'prince college') || (str_contains($lower, 'college') && ! str_contains($lower, 'medical'))) {
-            return ['Dr-Shankar Kajla'];
-        }
-        if (str_contains($lower, 'sainik')) {
-            return ['Vineet Ji'];
-        }
-        if (str_contains($lower, 'defence') || str_contains($lower, 'pda') || str_contains($lower, 'nda')) {
-            return ['Nitesh Sharma'];
-        }
-        if (str_contains($lower, 'jaipur') && str_contains($lower, 'pcp')) {
-            return ['PCP Jaipur'];
-        }
-        if (str_contains($lower, 'piprali')) {
-            return ['Abhishek Ji'];
-        }
-        if (str_contains($lower, 'rbse')) {
-            return ['Santosh Ji'];
-        }
-        if (str_contains($lower, 'academy')) {
-            return ['Prince academy FDO'];
-        }
-        if (str_contains($lower, 'lotus')) {
-            return ['Santosh Ji'];
-        }
+        return array_values(array_filter(array_map(function (User $u): string {
+            $name = trim((string) $u->name);
+            $stripped = trim((string) preg_replace('/\s*\([^)]*\)\s*$/', '', $name));
 
-        return [];
+            return $stripped !== '' ? $stripped : $name;
+        }, $dbUsers)));
     }
 
     /**
@@ -979,71 +979,24 @@ class GoogleBusinessController extends Controller
     }
 
     /**
-     * Get formatted staff phone number with +91 prefix
+     * Get formatted staff phone number with +91 prefix strictly from active DB users.
      */
     public static function getPermanentStaffPhone(string $title): string
     {
         $dbUsers = self::getAssignedDbUsersForTitle($title);
-        if (! empty($dbUsers)) {
-            $phones = [];
-            foreach ($dbUsers as $u) {
-                $rawPhone = trim((string) ($u->phone ?? ''));
-                if ($rawPhone === '') {
-                    continue;
-                }
-                $digits = preg_replace('/\D+/', '', $rawPhone);
-                if (strlen($digits) === 12 && str_starts_with($digits, '91')) {
-                    $digits = substr($digits, 2);
-                } elseif (strlen($digits) === 11 && str_starts_with($digits, '0')) {
-                    $digits = substr($digits, 1);
-                }
-                if (strlen($digits) === 10) {
-                    $phones[] = '+91 '.substr($digits, 0, 5).' '.substr($digits, 5);
-                } else {
-                    $phones[] = str_starts_with($rawPhone, '+') ? $rawPhone : '+91 '.$rawPhone;
-                }
-            }
-            if (! empty($phones)) {
-                return implode(', ', array_unique($phones));
+        if (empty($dbUsers)) {
+            return '';
+        }
+
+        $phones = [];
+        foreach ($dbUsers as $u) {
+            $formatted = self::formatIndianPhone($u->phone ?? null);
+            if ($formatted !== '') {
+                $phones[] = $formatted;
             }
         }
 
-        $lower = strtolower($title);
-        if (str_contains($lower, 'prime')) {
-            return '+91 63769 13003, +91 92516 34059';
-        }
-        if (str_contains($lower, 'hospital')) {
-            return '+91 72300 89108';
-        }
-        if (str_contains($lower, 'floreto')) {
-            return '+91 96108 15222';
-        }
-        if (str_contains($lower, 'medical')) {
-            return '+91 91660 95690';
-        }
-        if (str_contains($lower, 'prince college') || (str_contains($lower, 'college') && ! str_contains($lower, 'medical'))) {
-            return '+91 95216 83580';
-        }
-        if (str_contains($lower, 'defence') || str_contains($lower, 'pda') || str_contains($lower, 'nda') || str_contains($lower, 'sainik')) {
-            return '+91 79764 36882';
-        }
-        if (str_contains($lower, 'jaipur') && str_contains($lower, 'pcp')) {
-            return '+91 82339 11938';
-        }
-        if (str_contains($lower, 'piprali')) {
-            return '+91 72969 89764';
-        }
-        if (str_contains($lower, 'rbse')) {
-            return '+91 95875 74938';
-        }
-        if (str_contains($lower, 'academy')) {
-            return '+91 97999 12938';
-        }
-        if (str_contains($lower, 'lotus')) {
-            return '+91 95875 74938';
-        }
-
-        return '';
+        return ! empty($phones) ? implode(', ', array_unique($phones)) : '';
     }
 
     /**
@@ -1191,7 +1144,327 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        return $merged;
+        $sanitizedDirty = false;
+
+        return self::sanitizeTargetsAssignedMembers($merged, $sanitizedDirty, false);
+    }
+
+    /**
+     * Strip deleted, inactive, or stale runtime assignedMemberIds from saved targets
+     * and optionally attach resolved display names and phones for active custom assignments.
+     */
+    public static function sanitizeTargetsAssignedMembers(
+        array $targetsMap,
+        bool &$modified = false,
+        bool $includeResolvedDisplay = false
+    ): array {
+        $modified = false;
+        try {
+            $activeUsers = User::query()
+                ->where(function ($q) {
+                    $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+                })
+                ->get()
+                ->keyBy('id');
+        } catch (\Throwable) {
+            return $targetsMap;
+        }
+
+        $clean = [];
+        foreach ($targetsMap as $locKey => $conf) {
+            if (! is_array($conf)) {
+                continue;
+            }
+            $entry = $conf;
+            unset($entry['resolvedAssignedStaff'], $entry['resolvedAssignedStaffPhone']);
+
+            if (is_array($entry['assignedMemberIds'] ?? null)) {
+                $originalIds = $entry['assignedMemberIds'];
+                $keptIds = [];
+                $removedCount = 0;
+
+                foreach ($originalIds as $rawId) {
+                    $idStr = trim((string) $rawId);
+                    if ($idStr === '' || str_starts_with($idStr, 'rt_') || in_array($idStr, ['m1', 'm2', 'm3'], true)) {
+                        $removedCount++;
+
+                        continue;
+                    }
+
+                    $numId = null;
+                    if (str_starts_with($idStr, 'u_') && ctype_digit(substr($idStr, 2))) {
+                        $numId = (int) substr($idStr, 2);
+                    } elseif (ctype_digit($idStr)) {
+                        $numId = (int) $idStr;
+                    }
+
+                    if ($numId !== null) {
+                        /** @var User|null $activeUser */
+                        $activeUser = $activeUsers->get($numId);
+                        if (! $activeUser) {
+                            $removedCount++;
+
+                            continue;
+                        }
+                        $normalizedId = 'u_'.$numId;
+                        if (! in_array($normalizedId, $keptIds, true)) {
+                            $keptIds[] = $normalizedId;
+                        }
+                        if ($idStr !== $normalizedId) {
+                            $modified = true;
+                        }
+                    } else {
+                        if (! in_array($idStr, $keptIds, true)) {
+                            $keptIds[] = $idStr;
+                        }
+                    }
+                }
+
+                if ($removedCount > 0) {
+                    $modified = true;
+                    $entry['assignedMemberIds'] = $keptIds;
+                    if (empty($keptIds) && ! empty($entry['hasCustomAssignment'])) {
+                        $entry['hasCustomAssignment'] = false;
+                    }
+                } elseif ($entry['assignedMemberIds'] !== $keptIds) {
+                    $entry['assignedMemberIds'] = $keptIds;
+                }
+
+                if ($includeResolvedDisplay && ! empty($entry['assignedMemberIds'])) {
+                    $resolvedNames = [];
+                    $resolvedPhones = [];
+                    foreach ($entry['assignedMemberIds'] as $idStr) {
+                        if (str_starts_with($idStr, 'u_') && ctype_digit(substr($idStr, 2))) {
+                            /** @var User|null $u */
+                            $u = $activeUsers->get((int) substr($idStr, 2));
+                            if ($u) {
+                                $rawName = trim((string) $u->name);
+                                $cleanName = trim((string) preg_replace('/\s*\([^)]*\)\s*$/', '', $rawName)) ?: $rawName;
+                                if ($cleanName !== '' && ! in_array($cleanName, $resolvedNames, true)) {
+                                    $resolvedNames[] = $cleanName;
+                                }
+                                $phone = self::formatIndianPhone($u->phone ?? null);
+                                if ($phone !== '' && ! in_array($phone, $resolvedPhones, true)) {
+                                    $resolvedPhones[] = $phone;
+                                }
+                            }
+                        }
+                    }
+                    if (! empty($resolvedNames)) {
+                        $entry['resolvedAssignedStaff'] = $resolvedNames;
+                    }
+                    if (! empty($resolvedPhones)) {
+                        $entry['resolvedAssignedStaffPhone'] = implode(', ', $resolvedPhones);
+                    }
+                }
+            }
+
+            $clean[(string) $locKey] = $entry;
+        }
+
+        return $clean;
+    }
+
+    /**
+     * Build a map of known location identifiers to titles for authorization/wing matching.
+     *
+     * @return array<string, string>
+     */
+    protected static function collectKnownLocationTitleMap(): array
+    {
+        $map = [];
+        try {
+            $controller = new self;
+            $register = function ($loc) use (&$map): void {
+                if (! is_array($loc)) {
+                    return;
+                }
+                $title = trim((string) ($loc['title'] ?? ''));
+                if ($title === '') {
+                    return;
+                }
+                foreach (['id', 'name', 'v4Name'] as $field) {
+                    $val = trim((string) ($loc[$field] ?? ''));
+                    if ($val !== '') {
+                        $map[$val] = $title;
+                        $clean = self::extractCleanLocationId($val);
+                        if ($clean !== '') {
+                            $map[$clean] = $title;
+                        }
+                    }
+                }
+            };
+
+            foreach ($controller->getKnownBusinessProfiles() as $loc) {
+                $register($loc);
+            }
+
+            $reports = GbpSystemData::where('key', 'like', 'gbp_multi_report_%')->get();
+            foreach ($reports as $row) {
+                $decoded = is_string($row->value) ? json_decode($row->value, true) : null;
+                if (is_array($decoded['locations'] ?? null)) {
+                    foreach ($decoded['locations'] as $loc) {
+                        $register($loc);
+                    }
+                }
+            }
+
+            foreach (ReviewReportItem::query()->select(['location_name', 'v4_name', 'title'])->get() as $item) {
+                $register([
+                    'name' => $item->location_name,
+                    'v4Name' => $item->v4_name,
+                    'title' => $item->title,
+                ]);
+            }
+        } catch (\Throwable) {
+        }
+
+        return $map;
+    }
+
+    /**
+     * Remove a deleted, deactivated, or wing-reassigned user ID from all stored weekly target maps.
+     */
+    public static function pruneUserFromSavedReviewTargets(int $userId, ?User $updatedUser = null, bool $wingChanged = false): void
+    {
+        if ($userId <= 0) {
+            return;
+        }
+
+        $controller = new self;
+        $locationTitles = $wingChanged ? self::collectKnownLocationTitleMap() : [];
+        $targetKeys = [];
+
+        try {
+            $targetKeys = GbpSystemData::where('key', 'like', 'gbp_review_targets_%')
+                ->pluck('key')
+                ->all();
+        } catch (\Throwable) {
+            $targetKeys = [];
+        }
+
+        try {
+            $baseMonday = Carbon::createFromFormat('Y-m-d', $controller->getBusinessDate(), 'Asia/Kolkata')
+                ->startOfWeek(Carbon::MONDAY);
+            for ($w = -4; $w <= 2; $w++) {
+                $k = 'gbp_review_targets_'.$baseMonday->copy()->addWeeks($w)->toDateString();
+                if (! in_array($k, $targetKeys, true)) {
+                    $targetKeys[] = $k;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        $targetKeys = array_values(array_unique($targetKeys));
+
+        foreach ($targetKeys as $key) {
+            $targets = $controller->getServerData((string) $key);
+            if (! is_array($targets) || empty($targets)) {
+                continue;
+            }
+
+            $dirty = false;
+            foreach ($targets as $locKey => &$conf) {
+                if (! is_array($conf) || ! is_array($conf['assignedMemberIds'] ?? null)) {
+                    continue;
+                }
+
+                $shouldRemoveForLoc = true;
+                if ($updatedUser !== null && ($updatedUser->status ?? 'active') !== 'inactive') {
+                    if ($updatedUser->isAdmin()) {
+                        $shouldRemoveForLoc = false;
+                    } elseif ($wingChanged) {
+                        $locKeyStr = (string) $locKey;
+                        $locTitle = $locationTitles[$locKeyStr]
+                            ?? $locationTitles[self::extractCleanLocationId($locKeyStr)]
+                            ?? '';
+                        $shouldRemoveForLoc = ! $updatedUser->canAccessLocation($locTitle, $locKeyStr);
+                    } else {
+                        $shouldRemoveForLoc = false;
+                    }
+                }
+
+                if (! $shouldRemoveForLoc) {
+                    continue;
+                }
+
+                $filtered = [];
+                $removedHere = false;
+                foreach ($conf['assignedMemberIds'] as $rawId) {
+                    $idStr = trim((string) $rawId);
+                    if ($idStr === 'u_'.$userId || $idStr === (string) $userId) {
+                        $removedHere = true;
+
+                        continue;
+                    }
+                    $filtered[] = $idStr;
+                }
+
+                if ($removedHere) {
+                    $dirty = true;
+                    $conf['assignedMemberIds'] = array_values($filtered);
+                    if (empty($conf['assignedMemberIds']) && ! empty($conf['hasCustomAssignment'])) {
+                        $conf['hasCustomAssignment'] = false;
+                    }
+                }
+            }
+            unset($conf);
+
+            $sanitizedDirty = false;
+            $targets = self::sanitizeTargetsAssignedMembers($targets, $sanitizedDirty, false);
+
+            if ($dirty || $sanitizedDirty) {
+                $controller->saveServerData((string) $key, $targets);
+            }
+        }
+    }
+
+    /**
+     * Refresh assigned staff fields across cached multi-profile report payloads after team mutations.
+     */
+    public static function refreshCachedMultiReportsStaff(): void
+    {
+        self::clearAssignedDbUsersCache();
+        $controller = new self;
+        $reportKeys = [];
+
+        try {
+            $reportKeys = GbpSystemData::where('key', 'like', 'gbp_multi_report_%')
+                ->pluck('key')
+                ->all();
+        } catch (\Throwable) {
+            $reportKeys = [];
+        }
+
+        try {
+            $token = $controller->getPersistentToken() ?? [];
+            $userEmail = (string) ($token['user_email'] ?? '');
+            if ($userEmail !== '') {
+                $primaryKey = 'gbp_multi_report_'.md5($userEmail);
+                if (! in_array($primaryKey, $reportKeys, true)) {
+                    $reportKeys[] = $primaryKey;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        foreach (array_unique($reportKeys) as $key) {
+            $report = $controller->getServerData((string) $key);
+            if (! is_array($report) || ! is_array($report['locations'] ?? null)) {
+                continue;
+            }
+            foreach ($report['locations'] as &$loc) {
+                if (! is_array($loc)) {
+                    continue;
+                }
+                $title = (string) ($loc['title'] ?? '');
+                $loc['assignedStaff'] = self::getPermanentAssignedStaff($title);
+                $loc['assignedStaffBracket'] = self::getPermanentStaffBracket($title);
+                $loc['assignedStaffPhone'] = self::getPermanentStaffPhone($title);
+            }
+            unset($loc);
+            $controller->saveServerData((string) $key, $report);
+        }
     }
 
     /**
@@ -7014,24 +7287,33 @@ class GoogleBusinessController extends Controller
             }
 
             if ($user->isAdmin()) {
-                foreach ($targets as $locId => $val) {
+                $sanDirty = false;
+                $submittedClean = self::sanitizeTargetsAssignedMembers($targets, $sanDirty, false);
+                foreach ($submittedClean as $locId => $val) {
                     if (is_array($val)) {
                         $existingTargets[(string) $locId] = $val;
                     }
                 }
+                $existingCleanDirty = false;
+                $existingTargets = self::sanitizeTargetsAssignedMembers($existingTargets, $existingCleanDirty, false);
                 $this->saveServerData($storageKey, $existingTargets);
+
+                $responseDirty = false;
+                $responseTargets = self::sanitizeTargetsAssignedMembers($existingTargets, $responseDirty, true);
 
                 return response()->json([
                     'success' => true,
                     'message' => 'Review targets saved successfully',
                     'weekStart' => $weekStartStr,
-                    'targets' => $existingTargets,
+                    'targets' => $responseTargets,
                 ]);
             }
 
             // Members can only modify targets for profiles they are explicitly assigned to
+            $sanDirty = false;
+            $submittedClean = self::sanitizeTargetsAssignedMembers($targets, $sanDirty, false);
             $allowedSubmitted = [];
-            foreach ($targets as $locId => $val) {
+            foreach ($submittedClean as $locId => $val) {
                 $locKey = (string) $locId;
                 $locTitle = $this->resolveLocationTitleForAuth($locKey);
                 if ($user->canAccessLocation($locTitle, $locKey)) {
@@ -7047,22 +7329,35 @@ class GoogleBusinessController extends Controller
                 ], 403);
             }
 
+            $existingCleanDirty = false;
+            $existingTargets = self::sanitizeTargetsAssignedMembers($existingTargets, $existingCleanDirty, false);
             $this->saveServerData($storageKey, $existingTargets);
+
+            $responseDirty = false;
+            $allowedResponseTargets = self::sanitizeTargetsAssignedMembers($allowedSubmitted, $responseDirty, true);
 
             return response()->json([
                 'success' => true,
                 'message' => 'Review targets saved successfully',
                 'weekStart' => $weekStartStr,
-                'targets' => $allowedSubmitted,
+                'targets' => $allowedResponseTargets,
             ]);
         }
 
         // GET request: load saved targets (carrying forward prior week standing targets) and compute real delivery per authorized profile
         $rawSavedTargets = $this->getServerData($storageKey);
+        $hasPersistedCurrentWeek = is_array($rawSavedTargets) && ! empty($rawSavedTargets);
         if (! is_array($rawSavedTargets)) {
             $rawSavedTargets = [];
         }
+        $directSanitizedDirty = false;
+        $rawSavedTargets = self::sanitizeTargetsAssignedMembers($rawSavedTargets, $directSanitizedDirty, false);
+        if ($directSanitizedDirty && $hasPersistedCurrentWeek) {
+            $this->saveServerData($storageKey, $rawSavedTargets);
+        }
         $rawSavedTargets = self::getTargetsWithCarryForward($weekStartStr, $rawSavedTargets);
+        $displayDirty = false;
+        $rawSavedTargets = self::sanitizeTargetsAssignedMembers($rawSavedTargets, $displayDirty, true);
 
         // Construct dates for Monday (0) through Sunday (6)
         $weekDates = [];

@@ -53,7 +53,7 @@ class TeamController extends Controller
             'members' => $members,
             'current_user_id' => Auth::id(),
             'is_admin' => Auth::user()?->isAdmin() ?? false,
-        ]);
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     /**
@@ -111,6 +111,9 @@ class TeamController extends Controller
             'status' => $validated['status'] ?? 'active',
         ]);
 
+        GoogleBusinessController::clearAssignedDbUsersCache();
+        GoogleBusinessController::refreshCachedMultiReportsStaff();
+
         return response()->json([
             'success' => true,
             'message' => 'Team member added successfully',
@@ -162,6 +165,9 @@ class TeamController extends Controller
             }
         }
 
+        $oldWing = $user->assigned_wing;
+        $oldRole = $user->role;
+
         $user->name = trim($validated['name']);
         $user->email = strtolower(trim($validated['email']));
 
@@ -202,6 +208,16 @@ class TeamController extends Controller
         }
 
         $user->save();
+
+        $wingChanged = (string) ($oldWing ?? '') !== (string) ($user->assigned_wing ?? '')
+            || ($oldRole !== $user->role);
+        GoogleBusinessController::clearAssignedDbUsersCache();
+        if (($user->status ?? 'active') === 'inactive') {
+            GoogleBusinessController::pruneUserFromSavedReviewTargets($user->id, null);
+        } elseif ($wingChanged) {
+            GoogleBusinessController::pruneUserFromSavedReviewTargets($user->id, $user, true);
+        }
+        GoogleBusinessController::refreshCachedMultiReportsStaff();
 
         if ($passwordChanged || $deactivated) {
             try {
@@ -266,7 +282,12 @@ class TeamController extends Controller
         } catch (\Throwable $e) {
         }
 
+        $deletedId = $user->id;
         $user->delete();
+
+        GoogleBusinessController::clearAssignedDbUsersCache();
+        GoogleBusinessController::pruneUserFromSavedReviewTargets($deletedId, null);
+        GoogleBusinessController::refreshCachedMultiReportsStaff();
 
         return response()->json([
             'success' => true,

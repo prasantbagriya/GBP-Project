@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Target, 
   Users, 
@@ -46,10 +46,12 @@ import { getBusinessIstCalendarInfo } from '../utils/dateUtils';
 import { isItemAllowedForMember } from '../utils/profileIsolation';
 import { escapeHtml } from '../utils/htmlUtils';
 import {
+  TARGETS_SYNC_ERROR_EVENT,
   TARGETS_UPDATED_EVENT,
   fetchTargetsFromServer,
   findTargetMapKey,
   mergeServerAndLocalTargets,
+  normalizeTargetMemberId,
   readLocalTargetsMap,
   resolveTargetConfig,
   syncTargetsToServer,
@@ -114,7 +116,12 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   const [selectedProfileIds, setSelectedProfileIds] = useState<string[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   
-  const todayIstCal = useMemo(() => getBusinessIstCalendarInfo(0), []);
+  const [istTick, setIstTick] = useState(0);
+  const [teamApiLoaded, setTeamApiLoaded] = useState(false);
+  const [draftTargets, setDraftTargets] = useState<Record<string, string>>({});
+  const locationsRef = useRef<ProfileReportItem[]>([]);
+
+  const todayIstCal = useMemo(() => getBusinessIstCalendarInfo(0), [istTick]);
 
   // Week Selector (Monday to Sunday, IST 5:00 AM cutoff)
   const [weekOffset, setWeekOffset] = useState<number>(0);
@@ -145,25 +152,8 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
   const [activeViewDayIdx, setActiveViewDayIdx] = useState<number>(currentDayIndex);
 
-  // Group Members (Permanently assigned to wings)
-  const [members, setMembers] = useState<TargetMember[]>(() => {
-    try {
-      const stored = localStorage.getItem('gbp_global_target_members');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const isOld = parsed.some((m: any) => m.name === 'Rahul Sharma' || m.name === 'Amit Verma' || m.id === 'm1');
-          if (!isOld) {
-            return parsed;
-          }
-        }
-      }
-    } catch {}
-    try {
-      localStorage.setItem('gbp_global_target_members', JSON.stringify(OFFICIAL_REVIEW_TEAM));
-    } catch {}
-    return OFFICIAL_REVIEW_TEAM;
-  });
+  // Group Members (Synced strictly from active SQL team records)
+  const [members, setMembers] = useState<TargetMember[]>([]);
 
   const [showAddMemberModal, setShowAddMemberModal] = useState(false);
   const [newMemberName, setNewMemberName] = useState('');
@@ -194,48 +184,30 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     fetchData();
   }, []);
 
-  // Load and sync team members from SQL database
+  // Load and sync team members strictly from SQL database (pruning deleted/inactive users)
   useEffect(() => {
     const loadTeamFromApi = async () => {
       try {
-        const res = await fetch('/api/team/members', {
+        const res = await fetch(`/api/team/members?_t=${Date.now()}`, {
+          cache: 'no-store',
           headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
         });
         const data = await res.json();
         if (res.ok && data.success && Array.isArray(data.members)) {
           setRuntimeTeamMembers(data.members);
-          setMembers(prev => {
-            const merged = [...prev];
-            data.members.forEach((dbM: any) => {
-              if (dbM.status === 'inactive') return;
-              const cleanDbName = dbM.name.toLowerCase().trim();
-              const existingIdx = merged.findIndex(m => 
-                m.id === ('u_' + dbM.id) || 
-                m.id === String(dbM.id) ||
-                m.name.toLowerCase().trim() === cleanDbName
-              );
-              if (existingIdx >= 0) {
-                if (dbM.phone) {
-                  merged[existingIdx] = {
-                    ...merged[existingIdx],
-                    phone: dbM.phone,
-                    role: dbM.role === 'admin' ? 'Admin' : (merged[existingIdx].role || 'Team Member')
-                  };
-                }
-              } else {
-                merged.push({
-                  id: 'u_' + dbM.id,
-                  name: dbM.name,
-                  phone: dbM.phone || undefined,
-                  role: dbM.role === 'admin' ? 'Admin' : 'Team Member',
-                });
-              }
-            });
-            try {
-              localStorage.setItem('gbp_global_target_members', JSON.stringify(merged));
-            } catch {}
-            return merged;
-          });
+          setTeamApiLoaded(true);
+          const freshDbMembers: TargetMember[] = data.members
+            .filter((dbM: any) => dbM && dbM.status !== 'inactive' && dbM.name)
+            .map((dbM: any) => ({
+              id: 'u_' + dbM.id,
+              name: String(dbM.name).trim(),
+              phone: dbM.phone ? String(dbM.phone).trim() : undefined,
+              role: dbM.role === 'admin' ? 'Admin' : 'Team Member',
+            }));
+          setMembers(freshDbMembers);
+          try {
+            localStorage.setItem('gbp_global_target_members', JSON.stringify(freshDbMembers));
+          } catch {}
         }
       } catch (err) {
         console.error('Failed to load team from API', err);
@@ -370,12 +342,21 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         const resolvedKey = existingKey;
         if (resolvedKey !== loc.id && !newMap[loc.id]) {
           newMap[loc.id] = newMap[resolvedKey];
+          delete newMap[resolvedKey];
         }
-        // Only auto-populate permanent assignments if not explicitly customized by the user
         const existing = newMap[loc.id];
-        const hasLegacyOrRuntime = !existing.assignedMemberIds || existing.assignedMemberIds.length === 0 ||
-          existing.assignedMemberIds.some(id => id === 'm1' || id === 'm2' || id === 'm3' || id.startsWith('rt_'));
-        if (!existing.hasCustomAssignment && hasLegacyOrRuntime && permanentIds.length > 0) {
+        if (Array.isArray(existing.assignedMemberIds)) {
+          const normIds = Array.from(
+            new Set(existing.assignedMemberIds.map(id => normalizeTargetMemberId(id)).filter(Boolean))
+          ).filter(id => !teamApiLoaded || members.some(m => m.id === id));
+          if (normIds.length !== existing.assignedMemberIds.length) {
+            existing.assignedMemberIds = normIds;
+            if (normIds.length === 0 && existing.hasCustomAssignment) {
+              existing.hasCustomAssignment = false;
+            }
+          }
+        }
+        if (!existing.hasCustomAssignment) {
           existing.assignedMemberIds = permanentIds;
         }
 
@@ -417,10 +398,14 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     setTargetsMap(newMap);
   };
 
+  useEffect(() => {
+    locationsRef.current = reportData?.locations || [];
+  }, [reportData?.locations]);
+
   // Re-load targets whenever the selected week changes or another tab/window updates them
   useEffect(() => {
-    if (reportData?.locations && reportData.locations.length > 0) {
-      loadTargetConfigs(reportData.locations);
+    if (locationsRef.current.length > 0) {
+      loadTargetConfigs(locationsRef.current);
     }
 
     const handleTargetsEvent = (ev: Event) => {
@@ -430,17 +415,29 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       }
     };
 
+    const handleSyncError = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ week?: string; message?: string }>;
+      if (customEv.detail?.week === weekInfo.startDateStr && customEv.detail.message) {
+        showNotice(`Save failed: ${customEv.detail.message}`);
+      }
+    };
+
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && reportData?.locations && reportData.locations.length > 0) {
-        loadTargetConfigs(reportData.locations);
+      if (document.visibilityState === 'visible') {
+        setIstTick(t => t + 1);
+        if (locationsRef.current.length > 0) {
+          loadTargetConfigs(locationsRef.current);
+        }
       }
     };
 
     window.addEventListener(TARGETS_UPDATED_EVENT, handleTargetsEvent);
+    window.addEventListener(TARGETS_SYNC_ERROR_EVENT, handleSyncError);
     window.addEventListener('focus', handleVisibility);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener(TARGETS_UPDATED_EVENT, handleTargetsEvent);
+      window.removeEventListener(TARGETS_SYNC_ERROR_EVENT, handleSyncError);
       window.removeEventListener('focus', handleVisibility);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
@@ -570,9 +567,15 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     return result;
   };
 
+  const resolveProfileTargetKey = (profileId: string): string => {
+    const loc = activeProfiles.find(p => p.id === profileId) || reportData?.locations?.find(l => l.id === profileId);
+    return findTargetMapKey(targetsMap, loc || profileId) || profileId;
+  };
+
   // Re-shuffle a single profile's targets (Preserves completed/past days like Monday)
   const handleRandomizeProfile = (profileId: string) => {
-    const current = targetsMap[profileId] || {
+    const targetKey = resolveProfileTargetKey(profileId);
+    const current = targetsMap[targetKey] || {
       weeklyTarget: 35,
       dailyTargets: [5, 5, 5, 5, 5, 5, 5],
       verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
@@ -597,7 +600,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const updated = {
       ...targetsMap,
-      [profileId]: {
+      [targetKey]: {
         ...current,
         dailyTargets: newDaily
       }
@@ -611,13 +614,18 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     showNotice(msg);
   };
 
-  // Re-shuffle ALL profiles at once (Preserves completed/past days like Monday)
+  // Re-shuffle ALL profiles at once (Requires explicit user confirmation so targets never change accidentally)
   const handleRandomizeAllProfiles = () => {
+    if (!window.confirm('Overwrite remaining unlocked daily targets for all profiles with random 1–10 values? Existing custom targets for unlocked days will be replaced.')) {
+      return;
+    }
+
     const updated = { ...targetsMap };
     let totalLockedCount = 0;
 
     activeProfiles.forEach(p => {
-      const current = updated[p.id] || {
+      const targetKey = resolveProfileTargetKey(p.id);
+      const current = updated[targetKey] || {
         weeklyTarget: 35,
         dailyTargets: [5, 5, 5, 5, 5, 5, 5],
         verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
@@ -635,7 +643,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
       if (lockedIndices.length < 7) {
         const newDaily = rebalanceUnlockedDays(current.weeklyTarget, current.dailyTargets, lockedIndices);
-        updated[p.id] = {
+        updated[targetKey] = {
           ...current,
           dailyTargets: newDaily
         };
@@ -654,7 +662,8 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   // Update weekly target for a profile
   const handleUpdateWeeklyTarget = (profileId: string, val: number) => {
     const safeVal = Math.max(0, val);
-    const current = targetsMap[profileId] || {
+    const targetKey = resolveProfileTargetKey(profileId);
+    const current = targetsMap[targetKey] || {
       weeklyTarget: safeVal,
       dailyTargets: [5, 5, 5, 5, 5, 5, 5],
       verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
@@ -673,7 +682,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     const newDaily = rebalanceUnlockedDays(safeVal, current.dailyTargets, lockedIndices);
     const updated = {
       ...targetsMap,
-      [profileId]: {
+      [targetKey]: {
         ...current,
         weeklyTarget: safeVal,
         dailyTargets: newDaily
@@ -682,24 +691,42 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     saveTargetConfigs(updated);
   };
 
-  // Reconcile runtime (rt_...) or unmatched member IDs once SQL members finish loading
+  // Sync non-custom assigned members strictly with live active DB members (and strip deleted/inactive users everywhere)
   useEffect(() => {
-    if (members.length === 0 || !reportData?.locations) return;
+    if (!teamApiLoaded || !reportData?.locations) return;
+    const stripSuffix = (s: string) =>
+      s.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+
     setTargetsMap(prev => {
       let changed = false;
       const next = { ...prev };
       for (const loc of reportData.locations || []) {
-        const conf = next[loc.id];
-        if (!conf || conf.hasCustomAssignment) continue;
-        const hasRtOrEmpty = !conf.assignedMemberIds || conf.assignedMemberIds.length === 0 ||
-          conf.assignedMemberIds.some(id => id.startsWith('rt_') || !members.some(m => m.id === id));
-        if (!hasRtOrEmpty) continue;
+        const key = findTargetMapKey(next, loc);
+        if (!key || !next[key]) continue;
+        const conf = next[key];
 
-        const stripSuffix = (s: string) =>
-          s.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+        if (conf.hasCustomAssignment) {
+          const currentIds = (conf.assignedMemberIds || [])
+            .map(id => normalizeTargetMemberId(id))
+            .filter(id => id && members.some(m => m.id === id));
+          if (JSON.stringify(currentIds) !== JSON.stringify(conf.assignedMemberIds || [])) {
+            next[key] = {
+              ...conf,
+              assignedMemberIds: currentIds,
+              hasCustomAssignment: currentIds.length > 0 ? true : false,
+            };
+            changed = true;
+          }
+          continue;
+        }
+
         const perm = getAssignedStaffMembersForProfile(loc.title || loc.name || loc.id);
         const resolved = perm
           .map(pm => {
+            const pmNorm = normalizeTargetMemberId(pm.id);
+            if (pmNorm && members.some(m => m.id === pmNorm)) {
+              return pmNorm;
+            }
             const pmBase = stripSuffix(pm.name);
             const pmLower = pm.name.toLowerCase().trim();
             return members.find(m => {
@@ -709,18 +736,19 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
             })?.id;
           })
           .filter((id): id is string => Boolean(id));
-        if (resolved.length > 0 && JSON.stringify(resolved) !== JSON.stringify(conf.assignedMemberIds)) {
-          next[loc.id] = { ...conf, assignedMemberIds: resolved };
+        if (JSON.stringify(resolved) !== JSON.stringify(conf.assignedMemberIds || [])) {
+          next[key] = { ...conf, assignedMemberIds: resolved };
           changed = true;
         }
       }
       return changed ? next : prev;
     });
-  }, [members, reportData]);
+  }, [members, teamApiLoaded, reportData]);
 
   // Assign staff member to a profile
   const handleAssignMemberToProfile = (profileId: string, memberId: string) => {
-    const current = targetsMap[profileId] || {
+    const targetKey = resolveProfileTargetKey(profileId);
+    const current = targetsMap[targetKey] || {
       weeklyTarget: 35,
       dailyTargets: [5, 5, 5, 5, 5, 5, 5],
       verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
@@ -729,12 +757,19 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       memberAssignments: {}
     };
 
+    const loc = activeProfiles.find(p => p.id === profileId) || reportData?.locations?.find(l => l.id === profileId);
+    const branchIds = memberId
+      ? [memberId]
+      : getAssignedStaffMembersForProfile(loc?.title || loc?.name || profileId)
+          .map(pm => normalizeTargetMemberId(pm.id))
+          .filter(id => Boolean(id) && members.some(m => m.id === id));
+
     const updated = {
       ...targetsMap,
-      [profileId]: {
+      [targetKey]: {
         ...current,
-        assignedMemberIds: memberId ? [memberId] : [],
-        hasCustomAssignment: true
+        assignedMemberIds: branchIds,
+        hasCustomAssignment: Boolean(memberId)
       }
     };
     saveTargetConfigs(updated);
@@ -749,7 +784,8 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     deliveredCount: number,
     isVerifiedChecked: boolean
   ) => {
-    const current = targetsMap[profileId];
+    const targetKey = resolveProfileTargetKey(profileId);
+    const current = targetsMap[targetKey];
     if (!current) return;
 
     const updatedVerified = [...current.verifiedReviews];
@@ -764,7 +800,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const updated = {
       ...targetsMap,
-      [profileId]: {
+      [targetKey]: {
         ...current,
         verifiedReviews: updatedVerified,
         isVerified: updatedIsVerified
@@ -778,7 +814,8 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   // so tomorrow does not automatically jump to a different number until changed manually.
   const handleUpdateDailyTarget = (profileId: string, dayIdx: number, val: number) => {
     const safeVal = Math.max(0, Math.min(200, val));
-    const current = targetsMap[profileId] || {
+    const targetKey = resolveProfileTargetKey(profileId);
+    const current = targetsMap[targetKey] || {
       weeklyTarget: 35,
       dailyTargets: [5, 5, 5, 5, 5, 5, 5],
       verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
@@ -801,7 +838,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const updated = {
       ...targetsMap,
-      [profileId]: {
+      [targetKey]: {
         ...current,
         dailyTargets: updatedDaily,
         weeklyTarget: sumWeekly,
@@ -861,9 +898,37 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     showNotice(`Added team member "${newM.name}".`);
   };
 
-  // Delete team member
-  const handleDeleteMember = (memberId: string, memberName: string) => {
+  // Delete team member (persists to SQL DB for u_* members)
+  const handleDeleteMember = async (memberId: string, memberName: string) => {
     if (!window.confirm(`Are you sure you want to delete member "${memberName}"?`)) return;
+
+    const numericIdMatch = memberId.match(/^(?:u_)?(\d+)$/);
+    if (numericIdMatch) {
+      try {
+        const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content;
+        const headers: Record<string, string> = {
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (csrfToken) {
+          headers['X-CSRF-TOKEN'] = csrfToken;
+        }
+        const res = await fetch(`/api/team/members/${numericIdMatch[1]}`, {
+          method: 'DELETE',
+          headers,
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.success) {
+          showNotice(data?.error || data?.message || `Failed to delete member "${memberName}".`);
+          return;
+        }
+      } catch (err) {
+        console.error('Failed to delete member from SQL DB', err);
+        showNotice(`Network error deleting member "${memberName}".`);
+        return;
+      }
+    }
+
     const updated = members.filter(m => m.id !== memberId);
     setMembers(updated);
     try {
@@ -876,17 +941,23 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     Object.keys(updatedTargets).forEach(pId => {
       const conf = updatedTargets[pId];
       if (conf?.assignedMemberIds?.includes(memberId)) {
+        const remaining = conf.assignedMemberIds.filter(id => id !== memberId);
         updatedTargets[pId] = {
           ...conf,
-          assignedMemberIds: conf.assignedMemberIds.filter(id => id !== memberId)
+          assignedMemberIds: remaining,
+          hasCustomAssignment: remaining.length > 0 ? conf.hasCustomAssignment : false,
         };
         hasTargetChanges = true;
       }
     });
 
     if (hasTargetChanges) {
-      saveTargetConfigs(updatedTargets);
+      await saveTargetConfigs(updatedTargets);
     }
+
+    try {
+      window.dispatchEvent(new CustomEvent('gbp_team_updated', { detail: updated }));
+    } catch {}
 
     showNotice(`Member "${memberName}" deleted successfully.`);
   };
@@ -963,44 +1034,50 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   const cleanStaffDisplayName = (name: string): string =>
     name.replace(/\s*\([^)]*\)\s*$/, '').trim() || name;
 
-  // Helper to format bracketed staff names e.g. "(Member Name)" respecting custom assignments
+  // Helper to format bracketed staff names e.g. "(Member Name)" respecting custom assignments & active DB team
   const getStaffBracketForProfile = (profileId: string, profileTitle: string): string => {
-    const conf = targetsMap[profileId];
+    const loc = activeProfiles.find(p => p.id === profileId) || reportData?.locations?.find(l => l.id === profileId);
+    const conf = resolveTargetConfig(targetsMap, loc || profileId);
     if (conf?.hasCustomAssignment) {
-      if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
+      const normalizedIds = (conf.assignedMemberIds || [])
+        .map(id => normalizeTargetMemberId(id))
+        .filter(Boolean);
+      if (normalizedIds.length === 0) {
         return '';
       }
-      const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
-      if (assigned.length > 0) {
-        return `(${assigned.map(m => cleanStaffDisplayName(m.name)).join(', ')})`;
+      if (teamApiLoaded) {
+        const assigned = members.filter(m => normalizedIds.includes(m.id));
+        return assigned.length > 0
+          ? `(${assigned.map(m => cleanStaffDisplayName(m.name)).join(', ')})`
+          : '';
+      }
+      if (Array.isArray((conf as any).resolvedAssignedStaff) && (conf as any).resolvedAssignedStaff.length > 0) {
+        return `(${(conf as any).resolvedAssignedStaff.join(', ')})`;
       }
       return '';
-    }
-    if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
-      const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
-      if (assigned.length > 0) {
-        return `(${assigned.map(m => cleanStaffDisplayName(m.name)).join(', ')})`;
-      }
     }
     return getAssignedStaffBracket(profileTitle);
   };
 
   // Helper to format staff phone numbers with +91 for a profile
   const getStaffPhoneForProfile = (profileId: string, profileTitle: string): string => {
-    const conf = targetsMap[profileId];
+    const loc = activeProfiles.find(p => p.id === profileId) || reportData?.locations?.find(l => l.id === profileId);
+    const conf = resolveTargetConfig(targetsMap, loc || profileId);
     if (conf?.hasCustomAssignment) {
-      if (!conf.assignedMemberIds || conf.assignedMemberIds.length === 0) {
+      const normalizedIds = (conf.assignedMemberIds || [])
+        .map(id => normalizeTargetMemberId(id))
+        .filter(Boolean);
+      if (normalizedIds.length === 0) {
         return '';
       }
-      const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
-      return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
-    }
-    if (conf?.assignedMemberIds && conf.assignedMemberIds.length > 0) {
-      const assigned = members.filter(m => conf.assignedMemberIds!.includes(m.id));
-      const phones = assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean);
-      if (phones.length > 0) {
-        return phones.join(', ');
+      if (teamApiLoaded) {
+        const assigned = members.filter(m => normalizedIds.includes(m.id));
+        return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
       }
+      if (typeof (conf as any).resolvedAssignedStaffPhone === 'string') {
+        return (conf as any).resolvedAssignedStaffPhone;
+      }
+      return '';
     }
     return getAssignedStaffPhone(profileTitle);
   };
@@ -1525,32 +1602,48 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                       {/* Editable Daily Target */}
                       <td className="px-3 py-2.5 text-center whitespace-nowrap">
                         <div className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
-                          <input
-                            type="number"
-                            min="0"
-                            disabled={isDayLocked}
-                            value={todayTarget}
-                            onChange={(e) => handleUpdateDailyTarget(p.id, activeViewDayIdx, parseInt(e.target.value, 10) || 0)}
-                            className={`w-14 px-1.5 py-0.5 text-xs text-center rounded border font-bold outline-none shrink-0 ${
-                              isDayLocked
-                                ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
-                                : 'bg-indigo-50/60 border-indigo-200 text-indigo-700 focus:border-indigo-600'
-                            }`}
-                            title={isDayLocked ? 'Past / verified day target is locked' : 'Edit daily target for this profile'}
-                          />
-                          {isDayLocked ? (
+                          {(() => {
+                            const draftKey = `${p.id}_${activeViewDayIdx}`;
+                            const inputVal = draftTargets[draftKey] !== undefined ? draftTargets[draftKey] : String(todayTarget);
+                            return (
+                              <input
+                                type="number"
+                                min="0"
+                                disabled={isDayLocked}
+                                value={inputVal}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setDraftTargets(prev => ({ ...prev, [draftKey]: raw }));
+                                  if (/^\d+$/.test(raw.trim())) {
+                                    handleUpdateDailyTarget(p.id, activeViewDayIdx, parseInt(raw.trim(), 10));
+                                  }
+                                }}
+                                onBlur={() => {
+                                  const raw = draftTargets[draftKey];
+                                  if (raw !== undefined) {
+                                    if (/^\d+$/.test(raw.trim())) {
+                                      handleUpdateDailyTarget(p.id, activeViewDayIdx, parseInt(raw.trim(), 10));
+                                    }
+                                    setDraftTargets(prev => {
+                                      const next = { ...prev };
+                                      delete next[draftKey];
+                                      return next;
+                                    });
+                                  }
+                                }}
+                                className={`w-14 px-1.5 py-0.5 text-xs text-center rounded border font-bold outline-none shrink-0 ${
+                                  isDayLocked
+                                    ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                                    : 'bg-indigo-50/60 border-indigo-200 text-indigo-700 focus:border-indigo-600'
+                                }`}
+                                title={isDayLocked ? 'Past / verified day target is locked' : 'Edit daily target for this profile'}
+                              />
+                            );
+                          })()}
+                          {isDayLocked && (
                             <span title="Day is completed / locked" className="shrink-0">
                               <Lock className="w-3 h-3 text-slate-400" />
                             </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateDailyTarget(p.id, activeViewDayIdx, Math.floor(Math.random() * 10) + 1)}
-                              title="Pick random 1–10 daily target"
-                              className="p-1 hover:bg-slate-100 rounded text-slate-400 hover:text-indigo-600 cursor-pointer shrink-0"
-                            >
-                              <Dices className="w-3.5 h-3.5" />
-                            </button>
                           )}
                         </div>
                       </td>

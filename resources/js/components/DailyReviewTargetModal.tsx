@@ -207,27 +207,22 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
   // Initialize or load plan from shared server + local store
   useEffect(() => {
     let active = true;
-    // 1. Load Members
+    // 1. Load Members (wait for fresh SQL database sync instead of resurrecting deleted legacy members)
     let loadedMembers: TargetMember[] = [];
     try {
       const storedGlobal = localStorage.getItem('gbp_global_target_members');
       const storedMembers = localStorage.getItem(membersStorageKey);
       const raw = storedGlobal || storedMembers;
       if (raw) {
-        loadedMembers = JSON.parse(raw);
-        const isOld = loadedMembers.some((m: any) => m.name === 'Rahul Sharma' || m.name === 'Amit Verma' || m.id === 'm1');
-        if (isOld) {
-          loadedMembers = OFFICIAL_REVIEW_TEAM;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const isOld = parsed.some((m: any) => m.name === 'Rahul Sharma' || m.name === 'Amit Verma' || m.id === 'm1');
+          if (!isOld) {
+            loadedMembers = parsed;
+          }
         }
       }
     } catch {}
-
-    if (!loadedMembers || loadedMembers.length === 0) {
-      loadedMembers = OFFICIAL_REVIEW_TEAM;
-      try {
-        localStorage.setItem(membersStorageKey, JSON.stringify(loadedMembers));
-      } catch {}
-    }
     setMembers(loadedMembers);
 
     // 2. Load shared weekly target map first (keeps Target Planner, Modal, and WhatsApp in sync)
@@ -303,45 +298,26 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
   useEffect(() => {
     const loadTeamFromApi = async () => {
       try {
-        const res = await fetch('/api/team/members', {
+        const res = await fetch(`/api/team/members?_t=${Date.now()}`, {
+          cache: 'no-store',
           headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
         });
         const data = await res.json();
         if (res.ok && data.success && Array.isArray(data.members)) {
           setRuntimeTeamMembers(data.members);
-          setMembers(prev => {
-            const merged = [...prev];
-            data.members.forEach((dbM: any) => {
-              if (dbM.status === 'inactive') return;
-              const cleanDbName = dbM.name.toLowerCase().trim();
-              const existingIdx = merged.findIndex(m => 
-                m.id === ('u_' + dbM.id) || 
-                m.id === String(dbM.id) ||
-                m.name.toLowerCase().trim() === cleanDbName
-              );
-              if (existingIdx >= 0) {
-                if (dbM.phone) {
-                  merged[existingIdx] = {
-                    ...merged[existingIdx],
-                    phone: dbM.phone,
-                    role: dbM.role === 'admin' ? 'Admin' : (merged[existingIdx].role || 'Team Member')
-                  };
-                }
-              } else {
-                merged.push({
-                  id: 'u_' + dbM.id,
-                  name: dbM.name,
-                  phone: dbM.phone || undefined,
-                  role: dbM.role === 'admin' ? 'Admin' : 'Team Member',
-                });
-              }
-            });
-            try {
-              localStorage.setItem('gbp_global_target_members', JSON.stringify(merged));
-              localStorage.setItem(membersStorageKey, JSON.stringify(merged));
-            } catch {}
-            return merged;
-          });
+          const freshDbMembers: TargetMember[] = data.members
+            .filter((dbM: any) => dbM && dbM.status !== 'inactive' && dbM.name)
+            .map((dbM: any) => ({
+              id: 'u_' + dbM.id,
+              name: String(dbM.name).trim(),
+              phone: dbM.phone ? String(dbM.phone).trim() : undefined,
+              role: dbM.role === 'admin' ? 'Admin' : 'Team Member',
+            }));
+          setMembers(freshDbMembers);
+          try {
+            localStorage.setItem('gbp_global_target_members', JSON.stringify(freshDbMembers));
+            localStorage.setItem(membersStorageKey, JSON.stringify(freshDbMembers));
+          } catch {}
         }
       } catch (err) {
         console.error('Failed to load team from API', err);
@@ -582,8 +558,31 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     showNotice(`Added team member "${name}" and refreshed target splits.`);
   };
 
-  const handleRemoveMember = (id: string, name: string) => {
+  const handleRemoveMember = async (id: string, name: string) => {
     if (!confirm(`Remove "${name}" from review target assignments?`)) return;
+    const numericIdMatch = id.match(/^(?:u_)?(\d+)$/);
+    if (numericIdMatch) {
+      try {
+        const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content;
+        const headers: Record<string, string> = {
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (csrfToken) headers['X-CSRF-TOKEN'] = csrfToken;
+        const res = await fetch(`/api/team/members/${numericIdMatch[1]}`, {
+          method: 'DELETE',
+          headers,
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.success) {
+          showNotice(data?.error || data?.message || `Failed to delete "${name}" from team.`);
+          return;
+        }
+      } catch {
+        showNotice(`Network error deleting "${name}".`);
+        return;
+      }
+    }
     const updated = members.filter(m => m.id !== id);
     saveMembersList(updated);
 
@@ -599,8 +598,11 @@ export const DailyReviewTargetModal: React.FC<DailyReviewTargetModalProps> = ({
     showNotice(`Removed ${name}. Targets reallocated across remaining members.`);
   };
 
-  // User requests Random Auto-Distribute of Weekly Target
+  // User requests Random Auto-Distribute of Weekly Target (Requires explicit confirm)
   const handleRandomizeDailyTargets = () => {
+    if (!window.confirm('Overwrite unlocked daily targets for this location with new random 1–10 values?')) {
+      return;
+    }
     const target = Math.max(1, weeklyTarget);
     const updatedDays = generateBalancedDailyTargets(target, members);
     setDays(updatedDays);

@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { setRuntimeTeamMembers } from '../utils/reviewTeam';
 import { 
   Users, 
   UserPlus, 
@@ -135,8 +136,24 @@ export const TeamManagement: React.FC<TeamManagementProps> = ({ currentUser, ava
     }, 4500);
   };
 
+  const getCsrfHeaders = (includeJson: boolean = false): Record<string, string> => {
+    const csrfToken = (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content;
+    const headers: Record<string, string> = {
+      'Accept': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (includeJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (csrfToken) {
+      headers['X-CSRF-TOKEN'] = csrfToken;
+    }
+    return headers;
+  };
+
   const syncToPlanner = (membersList: TeamMember[]) => {
     try {
+      setRuntimeTeamMembers(membersList);
       const activeOnly = membersList.filter(m => m.status === 'active');
       const targetMembers = activeOnly.map(m => ({
         id: 'u_' + m.id,
@@ -156,7 +173,8 @@ export const TeamManagement: React.FC<TeamManagementProps> = ({ currentUser, ava
     else setLoading(true);
 
     try {
-      const response = await fetch('/api/team/members', {
+      const response = await fetch(`/api/team/members?_t=${Date.now()}`, {
+        cache: 'no-store',
         headers: {
           'Accept': 'application/json',
           'X-Requested-With': 'XMLHttpRequest'
@@ -272,16 +290,12 @@ export const TeamManagement: React.FC<TeamManagementProps> = ({ currentUser, ava
     try {
       const response = await fetch(`/api/team/members/${editingMember.id}`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest'
-        },
+        headers: getCsrfHeaders(true),
         body: JSON.stringify({
           name: editName.trim(),
           email: editEmail.trim(),
-          phone: editPhone.trim() || undefined,
-          assigned_wing: editRole === 'admin' ? '*' : (editAssignedWing.trim() || undefined),
+          phone: editPhone.trim() || null,
+          assigned_wing: editRole === 'admin' ? '*' : (editAssignedWing.trim() || null),
           role: editRole,
           status: editStatus
         })
@@ -359,11 +373,7 @@ export const TeamManagement: React.FC<TeamManagementProps> = ({ currentUser, ava
     try {
       const response = await fetch(`/api/team/members/${member.id}`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest'
-        },
+        headers: getCsrfHeaders(true),
         body: JSON.stringify({
           name: member.name,
           email: member.email,
@@ -390,10 +400,7 @@ export const TeamManagement: React.FC<TeamManagementProps> = ({ currentUser, ava
     try {
       const response = await fetch(`/api/team/members/${deleteModalMember.id}`, {
         method: 'DELETE',
-        headers: {
-          'Accept': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest'
-        }
+        headers: getCsrfHeaders(false)
       });
 
       const data = await response.json();
