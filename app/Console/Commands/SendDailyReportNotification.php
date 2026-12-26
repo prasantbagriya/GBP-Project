@@ -16,11 +16,12 @@ class SendDailyReportNotification extends Command
 {
     protected $signature = 'gbp:send-daily-report-notification
                             {--slot=auto : Time slot (midday for 12:00 PM, evening for 5:00 PM, or auto)}
+                            {--scheduled : Enforce once-per-day idempotency guard for cron window dispatches}
                             {--dry-run : Build the English daily report notification without sending via FCM}';
 
     protected $description = 'Build the daily GBP review report in English and send Firebase push notifications at 12:00 PM and 5:00 PM IST reminding mobile app users to share the report in the group.';
 
-    public function handle(FirebaseNotificationService $fcm): int
+    public function handle(FirebaseNotificationService $fcm, GoogleBusinessController $controller): int
     {
         $tz = 'Asia/Kolkata';
         $nowIst = Carbon::now($tz);
@@ -30,6 +31,33 @@ class SendDailyReportNotification extends Command
         }
 
         $todayDate = $this->resolveBusinessDate($nowIst);
+        $isScheduled = (bool) $this->option('scheduled');
+        $isDryRun = (bool) $this->option('dry-run');
+        $sentStateKey = "gbp_fcm_daily_sent_{$todayDate}_{$slot}";
+
+        if ($isScheduled && ! $isDryRun) {
+            $alreadySent = (bool) (Cache::get($sentStateKey) ?: GbpSystemData::where('key', $sentStateKey)->exists());
+            if ($alreadySent) {
+                $this->info("Daily report notification already dispatched for {$todayDate} ({$slot}).");
+
+                return self::SUCCESS;
+            }
+            if (! Cache::add("gbp_fcm_daily_lock_{$todayDate}_{$slot}", true, now()->addMinutes(45))) {
+                $this->info("Another worker is already sending {$todayDate} ({$slot}).");
+
+                return self::SUCCESS;
+            }
+        }
+
+        // Refresh live Google counts & record rating/review change logs before generating the daily report
+        if (! $isDryRun) {
+            try {
+                $controller->refreshMultiProfileReportForSystem();
+            } catch (\Throwable $e) {
+                Log::warning('Pre-notification multi-profile live sync failed: '.$e->getMessage());
+            }
+        }
+
         $reportSummary = $this->buildEnglishReportPayload($todayDate, $nowIst, $slot);
 
         $timeLabel = $slot === 'midday' ? '12:00 PM' : '5:00 PM';
@@ -74,6 +102,18 @@ class SendDailyReportNotification extends Command
             $this->line("Prepared notification: {$title} | {$body}");
 
             return self::SUCCESS;
+        }
+
+        if ($isScheduled && $result['configured'] && (($result['sent'] ?? 0) > 0 || ! empty($result['topic_sent']))) {
+            try {
+                Cache::forever($sentStateKey, $nowIst->toIso8601String());
+                GbpSystemData::updateOrCreate(
+                    ['key' => $sentStateKey],
+                    ['value' => json_encode(['sent_at' => $nowIst->toIso8601String(), 'slot' => $slot])]
+                );
+            } catch (\Throwable $e) {
+                Log::warning('Failed to persist FCM sent marker: '.$e->getMessage());
+            }
         }
 
         $this->info("Sent: {$result['sent']}, Failed: {$result['failed']}, Deactivated: {$result['deactivated']}, Topic sent: ".($result['topic_sent'] ? 'yes' : 'no'));

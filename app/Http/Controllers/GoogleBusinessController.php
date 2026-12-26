@@ -2342,7 +2342,7 @@ class GoogleBusinessController extends Controller
      */
     public function getLocations(?Request $request = null)
     {
-        if (! Auth::check()) {
+        if (! Auth::check() && ! $this->allowConsoleSystemToken) {
             return response()->json(['error' => 'Unauthenticated.'], 401);
         }
 
@@ -6842,8 +6842,15 @@ class GoogleBusinessController extends Controller
             ], 401);
         }
 
-        $accessToken = $this->getValidAccessToken();
-        if (! $accessToken) {
+        $forceRefresh = $request->boolean('refresh', false);
+        $requestedDate = $request->input('date');
+        $payload = $this->buildMultiProfileReportPayload(
+            $forceRefresh,
+            is_string($requestedDate) ? $requestedDate : null,
+            $request
+        );
+
+        if ($payload === null) {
             return response()->json([
                 'success' => false,
                 'authenticated' => false,
@@ -6852,10 +6859,41 @@ class GoogleBusinessController extends Controller
             ], 401);
         }
 
+        return response()->json($this->filterReportForUser($payload));
+    }
+
+    /**
+     * Force-refresh multi-profile report from scheduled/console jobs to persist daily snapshots and change logs.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function refreshMultiProfileReportForSystem(): ?array
+    {
+        $prevConsoleFlag = $this->allowConsoleSystemToken;
+        $this->allowConsoleSystemToken = true;
+
+        try {
+            return $this->buildMultiProfileReportPayload(true, null, null);
+        } finally {
+            $this->allowConsoleSystemToken = $prevConsoleFlag;
+        }
+    }
+
+    /**
+     * Core builder for multi-profile report (supports both authenticated web requests and scheduled CLI syncs).
+     *
+     * @return array<string, mixed>|null
+     */
+    protected function buildMultiProfileReportPayload(bool $forceRefresh = false, ?string $requestedDateInput = null, ?Request $request = null): ?array
+    {
+        $accessToken = $this->getValidAccessToken();
+        if (! $accessToken) {
+            return null;
+        }
+
         $token = $this->getPersistentToken() ?? [];
         $userEmail = $token['user_email'] ?? 'Google Account';
         $reportKey = 'gbp_multi_report_'.md5($userEmail);
-        $forceRefresh = $request->boolean('refresh', false);
 
         // Indian Standard Time for business date boundaries with 5:00 AM daily cutoff
         $tz = 'Asia/Kolkata';
@@ -6865,7 +6903,6 @@ class GoogleBusinessController extends Controller
         $savedReport = $this->getServerData($reportKey);
 
         // Check for specific date request (e.g. ?date=yesterday or ?date=2026-11-12)
-        $requestedDateInput = $request->input('date');
         $targetDate = null;
         if ($requestedDateInput === 'yesterday' || $requestedDateInput === 'prev') {
             $targetDate = $yesterdayDate;
@@ -6876,7 +6913,7 @@ class GoogleBusinessController extends Controller
         if ($targetDate && $targetDate !== $todayDate) {
             $historicalReport = $this->getHistoricalMultiReport($targetDate, $userEmail, $savedReport, $todayDate, $yesterdayDate);
             if ($historicalReport) {
-                return response()->json($this->filterReportForUser($historicalReport));
+                return $historicalReport;
             }
         }
 
@@ -7020,16 +7057,16 @@ class GoogleBusinessController extends Controller
                     $savedReport['hasReport'] = true;
                     $savedReport['isToday'] = $isTodayReport;
 
-                    return response()->json($this->filterReportForUser($savedReport));
+                    return $savedReport;
                 }
             } else {
-                return response()->json($this->filterReportForUser([
+                return [
                     'success' => true,
                     'hasReport' => false,
                     'userEmail' => $userEmail,
                     'locations' => [],
                     'cached' => false,
-                ]));
+                ];
             }
         }
 
@@ -7076,7 +7113,7 @@ class GoogleBusinessController extends Controller
             ];
             $this->saveServerData($reportKey, $emptyReport);
 
-            return response()->json($emptyReport);
+            return $emptyReport;
         }
 
         $reportItems = [];
@@ -7487,7 +7524,7 @@ class GoogleBusinessController extends Controller
             Log::warning('Failed to save multi profile report to SQL: '.$e->getMessage());
         }
 
-        return response()->json($this->filterReportForUser($reportData));
+        return $reportData;
     }
 
     /**
@@ -8866,14 +8903,72 @@ class GoogleBusinessController extends Controller
         $userEmail = $token['user_email'] ?? $user->email;
         $savedReport = $this->getServerData('gbp_multi_report_'.md5((string) $userEmail));
         $currentLocations = [];
+        $activeKeyByCleanId = [];
+        $activeKeyByStoreCode = [];
+        $activeKeysByTitle = [];
+        $activeKeysBySlug = [];
+
         if (is_array($savedReport) && ! empty($savedReport['locations'])) {
             foreach ($this->filterLocationsForUser($savedReport['locations']) as $loc) {
                 $locId = (string) ($loc['id'] ?? $loc['name'] ?? '');
-                if ($locId !== '') {
-                    $currentLocations[$locId] = $loc;
+                if ($locId === '') {
+                    continue;
+                }
+                $currentLocations[$locId] = $loc;
+                $cId = self::extractCleanLocationId($locId);
+                if ($cId !== '') {
+                    $activeKeyByCleanId[$cId] = $locId;
+                }
+                if (! empty($loc['v4Name'])) {
+                    $v4Clean = self::extractCleanLocationId((string) $loc['v4Name']);
+                    if ($v4Clean !== '') {
+                        $activeKeyByCleanId[$v4Clean] = $locId;
+                    }
+                }
+                $store = trim((string) ($loc['storeCode'] ?? ''));
+                if ($store !== '') {
+                    $activeKeyByStoreCode[$store] = $locId;
+                }
+                $normTitle = strtolower(trim((string) ($loc['title'] ?? '')));
+                if ($normTitle !== '') {
+                    $activeKeysByTitle[$normTitle][] = $locId;
+                }
+                $slug = User::resolveLocationSlug((string) ($loc['title'] ?? ''), $locId);
+                if ($slug !== null) {
+                    $activeKeysBySlug[$slug][] = $locId;
                 }
             }
         }
+
+        // Resolve obsolete/seed/storeCode location keys onto the single active Google Business Profile key
+        $resolveCanonicalLocKey = function (string $rawKey, string $title = '') use (
+            $currentLocations,
+            $activeKeyByCleanId,
+            $activeKeyByStoreCode,
+            $activeKeysByTitle,
+            $activeKeysBySlug
+        ): string {
+            if (isset($currentLocations[$rawKey])) {
+                return $rawKey;
+            }
+            $cId = self::extractCleanLocationId($rawKey);
+            if ($cId !== '' && isset($activeKeyByCleanId[$cId])) {
+                return $activeKeyByCleanId[$cId];
+            }
+            if ($cId !== '' && isset($activeKeyByStoreCode[$cId])) {
+                return $activeKeyByStoreCode[$cId];
+            }
+            $normTitle = strtolower(trim($title));
+            if ($normTitle !== '' && isset($activeKeysByTitle[$normTitle]) && count($activeKeysByTitle[$normTitle]) === 1) {
+                return $activeKeysByTitle[$normTitle][0];
+            }
+            $slug = User::resolveLocationSlug($title, $rawKey);
+            if ($slug !== null && isset($activeKeysBySlug[$slug]) && count($activeKeysBySlug[$slug]) === 1) {
+                return $activeKeysBySlug[$slug][0];
+            }
+
+            return $rawKey;
+        };
 
         // Ensure historical SQL ReportItems transitions are materialized idempotently into profile_change_logs
         self::syncHistoricalChangeLogsFromReportItems(null, $toDate);
@@ -8888,7 +8983,8 @@ class GoogleBusinessController extends Controller
 
         $priorRowsBeforeFrom = [];
         foreach (ReviewReportItem::query()->whereDate('report_date', '<', $fromDate)->orderBy('report_date', 'asc')->orderBy('id', 'asc')->get() as $prItem) {
-            $pClean = self::extractCleanLocationId((string) $prItem->location_name);
+            $canonKey = $resolveCanonicalLocKey((string) $prItem->location_name, (string) $prItem->title);
+            $pClean = self::extractCleanLocationId($canonKey);
             if ($pClean !== '') {
                 $priorRowsBeforeFrom[$pClean] = $prItem;
             }
@@ -8904,7 +9000,8 @@ class GoogleBusinessController extends Controller
             ->get();
 
         foreach ($allRangeChangeLogs as $cLog) {
-            $cId = self::extractCleanLocationId((string) $cLog->location_name);
+            $canonKey = $resolveCanonicalLocKey((string) $cLog->location_name, (string) $cLog->title);
+            $cId = self::extractCleanLocationId($canonKey);
             if ($cId !== '') {
                 $changeLogsByCleanId[$cId][] = $cLog;
             }
@@ -8913,24 +9010,29 @@ class GoogleBusinessController extends Controller
         // Also map latest historical rating drop overall (even prior to range) per profile
         $latestRatingDropOverallByCleanId = [];
         foreach (ProfileChangeLog::query()->where('change_type', 'rating_drop')->orderByDesc('changed_at')->orderByDesc('id')->get() as $dLog) {
-            $cId = self::extractCleanLocationId((string) $dLog->location_name);
+            $canonKey = $resolveCanonicalLocKey((string) $dLog->location_name, (string) $dLog->title);
+            $cId = self::extractCleanLocationId($canonKey);
             if ($cId !== '' && ! isset($latestRatingDropOverallByCleanId[$cId])) {
                 $latestRatingDropOverallByCleanId[$cId] = $dLog;
             }
         }
 
-        // Deduplicate by (location_name, report_date) keeping latest row per day
+        // Deduplicate by consolidated canonical key & report_date, keeping exact active ID row when both exist
         $perLocDate = [];
         foreach ($rawItems as $item) {
-            $locKey = (string) $item->location_name;
+            $origKey = (string) $item->location_name;
             $title = (string) $item->title;
-            if (! $user->isAdmin() && ! $user->canAccessLocation($title, $locKey)) {
+            if (! $user->isAdmin() && ! $user->canAccessLocation($title, $origKey)) {
                 continue;
             }
+            $canonicalKey = $resolveCanonicalLocKey($origKey, $title);
             $dateStr = $item->report_date instanceof Carbon
                 ? $item->report_date->toDateString()
                 : substr((string) $item->report_date, 0, 10);
-            $perLocDate[$locKey][$dateStr] = $item;
+
+            if (! isset($perLocDate[$canonicalKey][$dateStr]) || $origKey === $canonicalKey) {
+                $perLocDate[$canonicalKey][$dateStr] = $item;
+            }
         }
 
         // Ensure all current locations and change-log-only locations exist in profile map

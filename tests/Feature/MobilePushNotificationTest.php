@@ -3,12 +3,14 @@
 namespace Tests\Feature;
 
 use App\Models\FcmDeviceToken;
+use App\Models\ProfileChangeLog;
 use App\Models\ReviewReport;
 use App\Models\ReviewReportItem;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class MobilePushNotificationTest extends TestCase
@@ -120,6 +122,54 @@ class MobilePushNotificationTest extends TestCase
 
         $this->artisan('gbp:send-daily-report-notification --slot=evening --dry-run')
             ->expectsOutputToContain('Target: 9 | Delivered: 5 | ⚠️ Shortfall: 4')
+            ->assertExitCode(0);
+    }
+
+    public function test_sync_daily_report_command_and_scheduled_idempotency_guard(): void
+    {
+        $nowIst = Carbon::now('Asia/Kolkata');
+        $todayDate = $nowIst->hour < 5
+            ? $nowIst->copy()->subDay()->toDateString()
+            : $nowIst->toDateString();
+        $yesterdayDate = Carbon::createFromFormat('Y-m-d', $todayDate, 'Asia/Kolkata')->subDay()->toDateString();
+
+        $userEmail = 'cron-sync@example.com';
+        $locName = 'accounts/999/locations/loc-cron';
+
+        Cache::forever('gbp_system_google_token', [
+            'access_token' => 'ya29.cron-token',
+            'refresh_token' => '1//cron-refresh',
+            'expires_in' => 3599,
+            'created' => time(),
+            'user_email' => $userEmail,
+        ]);
+        Cache::forever('gbp_locations_'.md5($userEmail), [
+            ['name' => $locName, 'v4Name' => $locName, 'title' => 'Prince Hospital, Sikar'],
+        ]);
+        Cache::forever('gbp_daily_snap_'.md5($locName)."_{$yesterdayDate}", [
+            'total' => 410,
+            'rating' => 4.7,
+            'date' => $yesterdayDate,
+        ]);
+
+        Http::fake([
+            "https://mybusiness.googleapis.com/v4/{$locName}/reviews*" => Http::response([
+                'totalReviewCount' => 412,
+                'averageRating' => 4.6,
+                'reviews' => [],
+            ], 200),
+        ]);
+
+        $this->artisan('gbp:sync-daily-report')
+            ->expectsOutputToContain('Synced 1 GBP profiles')
+            ->assertExitCode(0);
+
+        $this->assertEquals(1, ProfileChangeLog::where('location_name', $locName)->where('change_type', 'rating_drop')->count());
+
+        // When --scheduled marker exists for today's slot, duplicate cron dispatch within window skips cleanly
+        Cache::forever("gbp_fcm_daily_sent_{$todayDate}_midday", $nowIst->toIso8601String());
+        $this->artisan('gbp:send-daily-report-notification --slot=midday --scheduled')
+            ->expectsOutputToContain('already dispatched')
             ->assertExitCode(0);
     }
 }

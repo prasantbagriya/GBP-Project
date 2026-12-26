@@ -39,15 +39,32 @@ Schedule::call(function () {
 Schedule::command('gbp:backup --retention=7')->daily()->at('03:00')->name('daily-gbp-backup');
 
 // Auto-reply to new incoming reviews every 15 minutes for profiles with auto-reply enabled
-Schedule::command('gbp:auto-reply')->everyFifteenMinutes()->name('gbp-auto-reply-reviews');
+Schedule::command('gbp:auto-reply')
+    ->everyFifteenMinutes()
+    ->withoutOverlapping()
+    ->runInBackground()
+    ->name('gbp-auto-reply-reviews');
 
-// Send Firebase push notifications with the English daily GBP report & group-share reminder at 12:00 PM and 5:00 PM IST
-Schedule::command('gbp:send-daily-report-notification --slot=midday')
-    ->dailyAt('12:00')
+// Sync live multi-profile review counts and record timestamped rating/drop changes hourly
+Schedule::command('gbp:sync-daily-report')
+    ->hourly()
     ->timezone('Asia/Kolkata')
+    ->withoutOverlapping()
+    ->runInBackground()
+    ->name('gbp-hourly-report-sync');
+
+// Send Firebase push notifications with the English daily GBP report & group-share reminder around 12:00 PM and 5:00 PM IST
+// Using a 30-minute window with --scheduled idempotency ensures */15 server crons never skip the notification due to minute drift
+Schedule::command('gbp:send-daily-report-notification --slot=midday --scheduled')
+    ->everyFifteenMinutes()
+    ->between('11:55', '12:25')
+    ->timezone('Asia/Kolkata')
+    ->withoutOverlapping()
     ->name('fcm-daily-report-12pm');
 
-Schedule::command('gbp:send-daily-report-notification --slot=evening')
-    ->dailyAt('17:00')
+Schedule::command('gbp:send-daily-report-notification --slot=evening --scheduled')
+    ->everyFifteenMinutes()
+    ->between('16:55', '17:25')
     ->timezone('Asia/Kolkata')
+    ->withoutOverlapping()
     ->name('fcm-daily-report-5pm');

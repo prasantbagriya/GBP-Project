@@ -334,4 +334,92 @@ class DeepAuditReportTest extends TestCase
             ->assertJsonCount(1, 'ratingDropsTimeline')
             ->assertJsonPath('ratingDropsTimeline.0.title', 'Prince Hospital, Sikar');
     }
+
+    public function test_deep_report_consolidates_legacy_duplicate_keys_without_merging_distinct_lotus_branches(): void
+    {
+        $admin = User::factory()->create([
+            'role' => 'admin',
+            'status' => 'active',
+        ]);
+
+        Cache::forever('gbp_persistent_google_token', [
+            'access_token' => 'ya29.consolidate',
+            'user_email' => 'owner@example.com',
+        ]);
+        Cache::forever('gbp_multi_report_'.md5('owner@example.com'), [
+            'success' => true,
+            'hasReport' => true,
+            'generatedAt' => now('Asia/Kolkata')->toIso8601String(),
+            'locations' => [
+                [
+                    'id' => 'locations/3011805848844019922',
+                    'name' => 'locations/3011805848844019922',
+                    'v4Name' => 'accounts/1/locations/3011805848844019922',
+                    'title' => 'Prince Eduhub Guest House Sikar',
+                    'averageRating' => 4.9,
+                    'totalReviews' => 36,
+                    'beforeTodayReviews' => 36,
+                    'todayNewReviews' => 0,
+                ],
+                [
+                    'id' => 'locations/10660959594154307661',
+                    'name' => 'locations/10660959594154307661',
+                    'title' => 'Prince Lotus Valley - Piprali Road Campus',
+                    'averageRating' => 4.5,
+                    'totalReviews' => 110,
+                    'beforeTodayReviews' => 110,
+                    'todayNewReviews' => 0,
+                ],
+                [
+                    'id' => 'locations/11667620577807600129',
+                    'name' => 'locations/11667620577807600129',
+                    'title' => 'Prince Lotus Valley Academy',
+                    'averageRating' => 4.7,
+                    'totalReviews' => 95,
+                    'beforeTodayReviews' => 95,
+                    'todayNewReviews' => 0,
+                ],
+            ],
+        ]);
+
+        // Historical row under older Guest House name/location ID should merge into Prince Eduhub Guest House Sikar
+        ReviewReportItem::create([
+            'report_date' => '2026-12-10',
+            'location_name' => 'locations/3030462762187578552',
+            'title' => 'Prince Guest House Sikar by Prince Eduhub',
+            'total_reviews' => 30,
+            'before_today_reviews' => 28,
+            'today_new_reviews' => 2,
+            'difference' => 2,
+            'average_rating' => 4.9,
+        ]);
+
+        // Historical row under synthetic ID with exact same Lotus Piprali title should merge cleanly into Piprali (NOT Academy)
+        ReviewReportItem::create([
+            'report_date' => '2026-12-10',
+            'location_name' => 'locations/10293847561029384799',
+            'title' => 'Prince Lotus Valley - Piprali Road Campus',
+            'total_reviews' => 105,
+            'before_today_reviews' => 104,
+            'today_new_reviews' => 1,
+            'difference' => 1,
+            'average_rating' => 4.4,
+        ]);
+
+        $res = $this->actingAs($admin)
+            ->getJson('/api/gbp/deep-report?from=2026-12-10&to='.now('Asia/Kolkata')->toDateString());
+
+        $res->assertOk()
+            ->assertJsonPath('summary.totalProfiles', 3);
+
+        $guestProfile = collect($res->json('profiles'))->firstWhere('id', 'locations/3011805848844019922');
+        $this->assertNotNull($guestProfile);
+        $this->assertSame(2, $guestProfile['rangeNewReviews']);
+        $this->assertSame(2, count($guestProfile['history']));
+
+        $lotusPiprali = collect($res->json('profiles'))->firstWhere('id', 'locations/10660959594154307661');
+        $lotusAcademy = collect($res->json('profiles'))->firstWhere('id', 'locations/11667620577807600129');
+        $this->assertSame(1, $lotusPiprali['rangeNewReviews']);
+        $this->assertSame(0, $lotusAcademy['rangeNewReviews']);
+    }
 }

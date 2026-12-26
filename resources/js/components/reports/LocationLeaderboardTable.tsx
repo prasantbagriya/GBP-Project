@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { 
   Award, 
+  TrendingDown,
   TrendingUp, 
   Star, 
   ArrowRight, 
@@ -300,7 +301,26 @@ export const LocationLeaderboardTable: React.FC<LocationLeaderboardTableProps> =
                       <div className="flex items-center gap-1 font-medium text-slate-700 text-xs whitespace-nowrap shrink-0">
                         <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400 shrink-0" />
                         <span>{avg.toFixed(1)}</span>
+                        {Number(item.ratingDifference ?? 0) <= -0.05 && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">
+                            <TrendingDown className="w-2.5 h-2.5" />
+                            {Number(item.ratingDifference).toFixed(1)}
+                          </span>
+                        )}
+                        {Number(item.ratingDifference ?? 0) >= 0.05 && (
+                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                            +{Number(item.ratingDifference).toFixed(1)}
+                          </span>
+                        )}
                       </div>
+                      {item.lastRatingDrop && (
+                        <div
+                          className="text-[10px] text-rose-700 font-semibold mt-0.5"
+                          title={item.lastRatingDrop.changedAtDisplay || item.lastRatingDrop.date}
+                        >
+                          Drop: {item.lastRatingDrop.date} ({Number(item.lastRatingDrop.previousRating ?? 0).toFixed(1)}➔{Number(item.lastRatingDrop.newRating ?? 0).toFixed(1)})
+                        </div>
+                      )}
                     </td>
 
                     {/* Pending */}

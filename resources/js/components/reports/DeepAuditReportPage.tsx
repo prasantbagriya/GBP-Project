@@ -164,6 +164,7 @@ export const DeepAuditReportPage: React.FC = () => {
   const [profileOptions, setProfileOptions] = useState<Array<{ id: string; title: string }>>([]);
 
   const [activeSection, setActiveSection] = useState<'overview' | 'ratingChanges' | 'deleted' | 'daily' | 'reviews'>('overview');
+  const [onlyRatingDropsFilter, setOnlyRatingDropsFilter] = useState(false);
   const [changeLogFilter, setChangeLogFilter] = useState<'all' | 'rating_drop' | 'rating_increase' | 'reviews_dropped'>('all');
   const [starFilter, setStarFilter] = useState<'all' | '5' | '4' | '3' | 'critical'>('all');
   const [replyFilter, setReplyFilter] = useState<'all' | 'replied' | 'pending'>('all');
@@ -231,6 +232,14 @@ export const DeepAuditReportPage: React.FC = () => {
       return true;
     });
   }, [data, starFilter, replyFilter, reviewSearch]);
+
+  const visibleOverviewProfiles = useMemo(() => {
+    const list = data?.profiles || [];
+    if (!onlyRatingDropsFilter) return list;
+    return list.filter(
+      (p) => (p.ratingDropCount ?? 0) > 0 || (p.ratingChangeInRange ?? 0) <= -0.05 || Boolean(p.lastRatingDrop)
+    );
+  }, [data?.profiles, onlyRatingDropsFilter]);
 
   const filteredChangeEvents = useMemo(() => {
     const list = data?.changeTimeline || [];
@@ -746,6 +755,28 @@ export const DeepAuditReportPage: React.FC = () => {
       {/* SECTION 1: PROFILES OVERVIEW */}
       {activeSection === 'overview' && data && (
         <div className="card overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-600">
+              Showing {visibleOverviewProfiles.length} of {data.profiles.length} profiles
+              {(data.summary.profilesWithRatingDrop ?? 0) > 0 && (
+                <span className="ml-2 text-rose-700 font-bold">
+                  ({data.summary.profilesWithRatingDrop} with rating drop in range)
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => setOnlyRatingDropsFilter((v) => !v)}
+              className={`px-2.5 py-1 rounded-md font-bold border cursor-pointer flex items-center gap-1.5 transition-colors ${
+                onlyRatingDropsFilter
+                  ? 'bg-rose-600 text-white border-rose-600'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+              }`}
+            >
+              <TrendingDown className="w-3.5 h-3.5" />
+              <span>{onlyRatingDropsFilter ? 'Showing Rating Drops Only' : 'Filter: Only Rating Drops'}</span>
+            </button>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-100 text-slate-600 uppercase text-[10px] font-bold border-b border-slate-200">
@@ -764,7 +795,13 @@ export const DeepAuditReportPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {data.profiles.map((p, idx) => (
+                {visibleOverviewProfiles.length === 0 ? (
+                  <tr>
+                    <td colSpan={11} className="p-8 text-center text-slate-500">
+                      No profiles with a rating drop matched in this date range.
+                    </td>
+                  </tr>
+                ) : visibleOverviewProfiles.map((p, idx) => (
                   <tr key={p.id} className="hover:bg-slate-50">
                     <td className="p-3 font-bold text-slate-400">{idx + 1}</td>
                     <td className="p-3">

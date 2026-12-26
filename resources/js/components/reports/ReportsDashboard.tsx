@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   BarChart3, 
+  TrendingDown,
   TrendingUp, 
   Download, 
   FileSpreadsheet, 
@@ -776,6 +777,39 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({
         repliedCount={computedMetrics.repliedCount}
         scopeLabel={computedMetrics.scopeLabel}
       />
+
+      {/* Rating Drops Alert Banner when any drop is logged recently */}
+      {(() => {
+        const recentDrops = (multiProfileData?.recentChanges || []).filter((e) => e.changeType === 'rating_drop');
+        if (recentDrops.length === 0) return null;
+        return (
+          <div className="p-3.5 bg-rose-50/80 border border-rose-200 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <TrendingDown className="w-4 h-4 text-rose-600 shrink-0" />
+              <div className="min-w-0">
+                <strong className="text-rose-900">Recent Rating Drop Alerts ({recentDrops.length}): </strong>
+                <span className="text-rose-800">
+                  {recentDrops
+                    .slice(0, 3)
+                    .map((d) => `${d.title} (${Number(d.previousRating ?? 0).toFixed(1)}★➔${Number(d.newRating ?? 0).toFixed(1)}★ on ${d.date})`)
+                    .join(' · ')}
+                </span>
+              </div>
+            </div>
+            {onNavigateTab && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('deepReport')}
+                  className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-md font-bold cursor-pointer"
+                >
+                  Open Deep Audit Log ↗
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* ================= 4. DIMENSION SUB-TABS NAVIGATION ================= */}
       <div className="flex items-center gap-1 bg-slate-200/60 p-1 rounded-lg text-xs font-medium overflow-x-auto w-full">
