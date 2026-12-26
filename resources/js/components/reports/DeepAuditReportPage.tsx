@@ -137,6 +137,16 @@ interface DeepReportResponse {
   starDistribution: Record<number, number>;
 }
 
+const fmtStar = (val?: number | null): string =>
+  val !== null && val !== undefined && Number.isFinite(Number(val)) ? Number(val).toFixed(1) : '0.0';
+
+const fmtDelta = (val?: number | null): string => {
+  const n = Number(val ?? 0);
+  if (!Number.isFinite(n) || Math.abs(n) < 0.05) return '0.0';
+  const rounded = n.toFixed(1);
+  return n > 0 ? `+${rounded}` : rounded;
+};
+
 export const DeepAuditReportPage: React.FC = () => {
   const todayStr = useMemo(() => formatLocalDate(getBusinessShiftedDate()), []);
   const defaultFromStr = useMemo(() => {
@@ -251,8 +261,8 @@ export const DeepAuditReportPage: React.FC = () => {
       `"${p.title.replace(/"/g, '""')}"`,
       `"${p.assignedStaffBracket.replace(/[()]/g, '').replace(/"/g, '""')}"`,
       `"${p.assignedStaffPhone.replace(/"/g, '""')}"`,
-      p.averageRating,
-      p.ratingChangeInRange ?? 0,
+      p.averageRating !== undefined ? fmtStar(p.averageRating) : '0.0',
+      fmtDelta(p.ratingChangeInRange ?? 0),
       p.ratingDropCount ?? 0,
       `"${(p.lastRatingDropDisplay || p.lastRatingDrop?.date || '').replace(/"/g, '""')}"`,
       p.currentTotalReviews,
@@ -295,12 +305,12 @@ export const DeepAuditReportPage: React.FC = () => {
       lines.push(
         `📈 Range New: +${p.rangeNewReviews} | 🗑️ Deleted: ${p.rangeDeletedReviews} | Net: ${p.netChange >= 0 ? `+${p.netChange}` : p.netChange}`
       );
-      const ratingDropTxt = (p.ratingChangeInRange ?? 0) !== 0
-        ? ` (${(p.ratingChangeInRange ?? 0) > 0 ? `+${p.ratingChangeInRange}` : p.ratingChangeInRange}★ range)`
+      const ratingDropTxt = Math.abs(p.ratingChangeInRange ?? 0) >= 0.05
+        ? ` (${fmtDelta(p.ratingChangeInRange)}★ range)`
         : '';
-      lines.push(`⭐ Rating: ${Number(p.averageRating).toFixed(1)}${ratingDropTxt} | Total Reviews: ${p.currentTotalReviews}`);
+      lines.push(`⭐ Rating: ${fmtStar(p.averageRating)}${ratingDropTxt} | Total Reviews: ${p.currentTotalReviews}`);
       if (p.lastRatingDrop) {
-        lines.push(`   ⚠️ Last Rating Drop: ${p.lastRatingDrop.changedAtDisplay || p.lastRatingDrop.date} (${p.lastRatingDrop.previousRating}★ ➔ ${p.lastRatingDrop.newRating}★)`);
+        lines.push(`   ⚠️ Last Rating Drop: ${p.lastRatingDrop.changedAtDisplay || p.lastRatingDrop.date} (${fmtStar(p.lastRatingDrop.previousRating)}★ ➔ ${fmtStar(p.lastRatingDrop.newRating)}★)`);
       }
       lines.push('');
     });
@@ -318,7 +328,7 @@ export const DeepAuditReportPage: React.FC = () => {
       lines.push('*Rating Drop / Decreased Log (When Rating Dropped):*');
       data.ratingDropsTimeline.slice(0, 15).forEach((ev, idx) => {
         const bracket = ev.staffBracket ? ` ${ev.staffBracket}` : '';
-        lines.push(`${idx + 1}. ${ev.changedAtDisplay || ev.date} — *${ev.title}*${bracket}: ${ev.previousRating}★ ➔ ${ev.newRating}★ (${ev.ratingDelta}★)`);
+        lines.push(`${idx + 1}. ${ev.changedAtDisplay || ev.date} — *${ev.title}*${bracket}: ${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★ (${fmtDelta(ev.ratingDelta)}★)`);
         if (ev.staffPhone) {
           lines.push(`   📞 Phone: ${ev.staffPhone}`);
         }
@@ -423,7 +433,7 @@ export const DeepAuditReportPage: React.FC = () => {
               <tr>
                 <td>${i + 1}</td>
                 <td><strong>${escapeHtml(p.title)}</strong> ${escapeHtml(p.assignedStaffBracket)}${p.assignedStaffPhone ? `<br><span style="color:#4338ca;">📞 ${escapeHtml(p.assignedStaffPhone)}</span>` : ''}</td>
-                <td>${p.averageRating} ★</td>
+                <td>${fmtStar(p.averageRating)} ★</td>
                 <td>${p.currentTotalReviews}</td>
                 <td>${p.todayTarget}</td>
                 <td>${p.todayDelivered}</td>
@@ -454,7 +464,7 @@ export const DeepAuditReportPage: React.FC = () => {
                   <td><strong>${escapeHtml(ev.changedAtDisplay || ev.date)}</strong></td>
                   <td>${escapeHtml(ev.title)} ${escapeHtml(ev.staffBracket || '')}</td>
                   <td class="${ev.changeType === 'rating_drop' || ev.changeType === 'reviews_dropped' ? 'red' : 'green'}">${escapeHtml(ev.changeType.replace('_', ' ').toUpperCase())}</td>
-                  <td>${ev.previousRating !== null && ev.newRating !== null ? `${ev.previousRating}★ ➔ ${ev.newRating}★ (${ev.ratingDelta > 0 ? `+${ev.ratingDelta}` : ev.ratingDelta})` : '—'}</td>
+                  <td>${ev.previousRating !== null && ev.newRating !== null ? `${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★ (${fmtDelta(ev.ratingDelta)})` : '—'}</td>
                   <td>${ev.previousTotalReviews !== null ? `${ev.previousTotalReviews} ➔ ${ev.newTotalReviews}` : ev.newTotalReviews}${ev.deletedCount > 0 ? ` (-${ev.deletedCount} del)` : ''}</td>
                 </tr>`
                     )
@@ -774,16 +784,16 @@ export const DeepAuditReportPage: React.FC = () => {
                       )}
                     </td>
                     <td className="p-3 text-center tabular-nums">
-                      <div className="font-bold text-amber-700">{p.averageRating}★</div>
-                      {(p.ratingChangeInRange ?? 0) !== 0 && (
+                      <div className="font-bold text-amber-700">{fmtStar(p.averageRating)}★</div>
+                      {Math.abs(p.ratingChangeInRange ?? 0) >= 0.05 && (
                         <div className={`text-[10px] font-bold ${(p.ratingChangeInRange ?? 0) < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                          {(p.ratingChangeInRange ?? 0) > 0 ? `▲ +${p.ratingChangeInRange}` : `▼ ${p.ratingChangeInRange}`}★
+                          {(p.ratingChangeInRange ?? 0) > 0 ? `▲ ${fmtDelta(p.ratingChangeInRange)}` : `▼ ${fmtDelta(p.ratingChangeInRange)}`}★
                         </div>
                       )}
                       {p.lastRatingDrop && (
                         <div
                           className="text-[10px] text-rose-700 font-semibold mt-0.5"
-                          title={`Last rating drop: ${p.lastRatingDrop.changedAtDisplay || p.lastRatingDrop.date} (${p.lastRatingDrop.previousRating}★ ➔ ${p.lastRatingDrop.newRating}★)`}
+                          title={`Last rating drop: ${p.lastRatingDrop.changedAtDisplay || p.lastRatingDrop.date} (${fmtStar(p.lastRatingDrop.previousRating)}★ ➔ ${fmtStar(p.lastRatingDrop.newRating)}★)`}
                         >
                           Drop: {p.lastRatingDrop.date}
                         </div>
@@ -920,13 +930,13 @@ export const DeepAuditReportPage: React.FC = () => {
                         <td className="p-3 text-center tabular-nums">
                           {ev.previousRating !== null && ev.newRating !== null ? (
                             <span className="font-bold">
-                              {ev.previousRating}★ ➔{' '}
+                              {fmtStar(ev.previousRating)}★ ➔{' '}
                               <span className={ev.ratingDelta < 0 ? 'text-rose-700' : ev.ratingDelta > 0 ? 'text-emerald-700' : 'text-slate-800'}>
-                                {ev.newRating}★
+                                {fmtStar(ev.newRating)}★
                               </span>
-                              {ev.ratingDelta !== 0 && (
+                              {Math.abs(ev.ratingDelta) >= 0.05 && (
                                 <span className={`ml-1 text-[10px] ${ev.ratingDelta < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                                  ({ev.ratingDelta > 0 ? `+${ev.ratingDelta}` : ev.ratingDelta})
+                                  ({fmtDelta(ev.ratingDelta)})
                                 </span>
                               )}
                             </span>
@@ -1187,7 +1197,7 @@ export const DeepAuditReportPage: React.FC = () => {
                 <h4 className="text-xs font-bold uppercase text-slate-600">Date-by-Date History &amp; Rating Changes</h4>
                 {selectedProfile.lastRatingDrop && (
                   <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800">
-                    Last Rating Drop: {selectedProfile.lastRatingDrop.changedAtDisplay || selectedProfile.lastRatingDrop.date} ({selectedProfile.lastRatingDrop.previousRating}★ ➔ {selectedProfile.lastRatingDrop.newRating}★)
+                    Last Rating Drop: {selectedProfile.lastRatingDrop.changedAtDisplay || selectedProfile.lastRatingDrop.date} ({fmtStar(selectedProfile.lastRatingDrop.previousRating)}★ ➔ {fmtStar(selectedProfile.lastRatingDrop.newRating)}★)
                   </span>
                 )}
               </div>
@@ -1221,10 +1231,10 @@ export const DeepAuditReportPage: React.FC = () => {
                           </td>
                           <td className="p-2 text-center font-bold tabular-nums">{h.total}</td>
                           <td className="p-2 text-center tabular-nums">
-                            <span className="font-bold text-amber-700">{h.rating}★</span>
-                            {(h.ratingDelta ?? 0) !== 0 && (
+                            <span className="font-bold text-amber-700">{fmtStar(h.rating)}★</span>
+                            {Math.abs(h.ratingDelta ?? 0) >= 0.05 && (
                               <div className={`text-[10px] font-bold ${(h.ratingDelta ?? 0) < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                {h.previousRating}★ ➔ {h.rating}★ ({(h.ratingDelta ?? 0) > 0 ? `+${h.ratingDelta}` : h.ratingDelta})
+                                {fmtStar(h.previousRating)}★ ➔ {fmtStar(h.rating)}★ ({fmtDelta(h.ratingDelta)})
                               </div>
                             )}
                             {h.ratingChangedAtDisplay && (
@@ -1247,8 +1257,8 @@ export const DeepAuditReportPage: React.FC = () => {
                     <div key={`${ev.changedAt}-${idx}`} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs">
                       <div>
                         <span className={`font-bold ${ev.changeType === 'rating_drop' || ev.changeType === 'reviews_dropped' ? 'text-rose-700' : 'text-emerald-700'}`}>
-                          {ev.changeType === 'rating_drop' && `Rating Dropped (${ev.previousRating}★ ➔ ${ev.newRating}★)`}
-                          {ev.changeType === 'rating_increase' && `Rating Increased (${ev.previousRating}★ ➔ ${ev.newRating}★)`}
+                          {ev.changeType === 'rating_drop' && `Rating Dropped (${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★)`}
+                          {ev.changeType === 'rating_increase' && `Rating Increased (${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★)`}
                           {ev.changeType === 'reviews_dropped' && `-${ev.deletedCount} Reviews Dropped (${ev.previousTotalReviews} ➔ ${ev.newTotalReviews})`}
                           {ev.changeType === 'baseline_change' && `Baseline Updated (${ev.previousTotalReviews} ➔ ${ev.newTotalReviews})`}
                         </span>

@@ -82,6 +82,16 @@ interface DailyWhatsAppReportProps {
   onNavigateTab?: (tab: string) => void;
 }
 
+const fmtStar = (val?: number | null): string =>
+  val !== null && val !== undefined && Number.isFinite(Number(val)) ? Number(val).toFixed(1) : '0.0';
+
+const fmtDelta = (val?: number | null): string => {
+  const n = Number(val ?? 0);
+  if (!Number.isFinite(n) || Math.abs(n) < 0.05) return '0.0';
+  const rounded = n.toFixed(1);
+  return n > 0 ? `+${rounded}` : rounded;
+};
+
 export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   userEmail,
   currentUser,
@@ -487,10 +497,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           const rDiff = Number(p.ratingDifference ?? 0);
           if (includeRatingChanges && Math.abs(rDiff) >= 0.05 && p.beforeTodayRating) {
             const arrow = rDiff < 0 ? '▼' : '▲';
-            const sign = rDiff > 0 ? `+${rDiff}` : `${rDiff}`;
-            lines.push(`Average Rating: ${p.averageRating} (${p.beforeTodayRating} ➔ ${p.averageRating}, ${arrow} ${sign}★)`);
+            lines.push(`Average Rating: ${fmtStar(p.averageRating)} (${fmtStar(p.beforeTodayRating)} ➔ ${fmtStar(p.averageRating)}, ${arrow} ${fmtDelta(rDiff)}★)`);
           } else {
-            lines.push(`Average Rating: ${p.averageRating}`);
+            lines.push(`Average Rating: ${fmtStar(p.averageRating)}`);
           }
         }
         lines.push(`Current Total: ${p.totalReviews} Reviews`);
@@ -608,10 +617,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           const rDiff = Number(p.ratingDifference ?? 0);
           if (includeRatingChanges && Math.abs(rDiff) >= 0.05 && p.beforeTodayRating) {
             const arrow = rDiff < 0 ? '▼' : '▲';
-            const sign = rDiff > 0 ? `+${rDiff}` : `${rDiff}`;
-            lines.push(`Average Rating: ${p.averageRating} (${p.beforeTodayRating} ➔ ${p.averageRating}, ${arrow} ${sign}★)`);
+            lines.push(`Average Rating: ${fmtStar(p.averageRating)} (${fmtStar(p.beforeTodayRating)} ➔ ${fmtStar(p.averageRating)}, ${arrow} ${fmtDelta(rDiff)}★)`);
           } else {
-            lines.push(`Average Rating: ${p.averageRating}`);
+            lines.push(`Average Rating: ${fmtStar(p.averageRating)}`);
           }
         }
 
@@ -657,7 +665,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         if (dropEventsToday.length > 0) {
           lines.push('*Rating Drop Log (Recent):*');
           dropEventsToday.slice(0, 8).forEach((ev, idx) => {
-            lines.push(`${idx + 1}. ${ev.changedAtDisplay || ev.date} — ${ev.title}: ${ev.previousRating}★ ➔ ${ev.newRating}★ (${ev.ratingDelta}★)`);
+            lines.push(`${idx + 1}. ${ev.changedAtDisplay || ev.date} — ${ev.title}: ${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★ (${fmtDelta(ev.ratingDelta)}★)`);
           });
           lines.push('');
         }
@@ -1237,7 +1245,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                 >
                                   <TrendingDown className="w-3 h-3" />
                                   <span>
-                                    Rating {loc.beforeTodayRating}★ ➔ {loc.averageRating}★ ({loc.ratingDifference})
+                                    Rating {fmtStar(loc.beforeTodayRating)}★ ➔ {fmtStar(loc.averageRating)}★ ({fmtDelta(loc.ratingDifference)})
                                     {loc.ratingChangedAt ? ` · ${new Date(loc.ratingChangedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}` : ''}
                                   </span>
                                 </span>
@@ -1249,7 +1257,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                   title={loc.ratingChangedAt ? `Rating increased at ${new Date(loc.ratingChangedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}` : 'Rating increased'}
                                 >
                                   <TrendingUp className="w-3 h-3" />
-                                  <span>Rating {loc.beforeTodayRating}★ ➔ {loc.averageRating}★ (+{loc.ratingDifference})</span>
+                                  <span>Rating {fmtStar(loc.beforeTodayRating)}★ ➔ {fmtStar(loc.averageRating)}★ ({fmtDelta(loc.ratingDifference)})</span>
                                 </span>
                               )}
 
@@ -1260,7 +1268,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                 >
                                   <Clock className="w-3 h-3 text-amber-600" />
                                   <span>
-                                    Last drop: {loc.lastRatingDrop.date} ({loc.lastRatingDrop.previousRating}★ ➔ {loc.lastRatingDrop.newRating}★)
+                                    Last drop: {loc.lastRatingDrop.date} ({fmtStar(loc.lastRatingDrop.previousRating)}★ ➔ {fmtStar(loc.lastRatingDrop.newRating)}★)
                                   </span>
                                 </span>
                               )}
@@ -1394,8 +1402,8 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                           <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold ${
                             isDrop ? 'bg-rose-100 text-rose-800' : ev.changeType === 'rating_increase' ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-100 text-indigo-800'
                           }`}>
-                            {ev.changeType === 'rating_drop' && `▼ ${ev.previousRating}★ ➔ ${ev.newRating}★ (${ev.ratingDelta})`}
-                            {ev.changeType === 'rating_increase' && `▲ ${ev.previousRating}★ ➔ ${ev.newRating}★ (+${ev.ratingDelta})`}
+                            {ev.changeType === 'rating_drop' && `▼ ${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★ (${fmtDelta(ev.ratingDelta)})`}
+                            {ev.changeType === 'rating_increase' && `▲ ${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★ (${fmtDelta(ev.ratingDelta)})`}
                             {ev.changeType === 'reviews_dropped' && `-${ev.deletedCount} Reviews (${ev.previousTotalReviews ?? '?'} ➔ ${ev.newTotalReviews})`}
                             {ev.changeType === 'baseline_change' && `Baseline ${ev.previousTotalReviews} ➔ ${ev.newTotalReviews}`}
                           </span>

@@ -380,6 +380,10 @@ class GoogleBusinessController extends Controller
             Log::warning("Failed to read {$key} from SQL database: ".$e->getMessage());
         }
 
+        if (app()->environment('testing')) {
+            return null;
+        }
+
         $filePath = storage_path('app/gbp_data/'.md5($key).'.json');
         if (file_exists($filePath)) {
             try {
@@ -422,6 +426,10 @@ class GoogleBusinessController extends Controller
             GbpSystemData::where('key', $key)->delete();
         } catch (\Throwable $e) {
             Log::debug("Fallback: failed to delete SQL data for {$key}: ".$e->getMessage());
+        }
+
+        if (app()->environment('testing')) {
+            return;
         }
 
         $filePath = storage_path('app/gbp_data/'.md5($key).'.json');
