@@ -123,6 +123,8 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [boldProfileNames, setBoldProfileNames] = useState(true);
   const [reportPresetMode, setReportPresetMode] = useState<'growth' | 'morning' | 'evening' | 'shortfall'>('growth');
   const [includeDailyTargets, setIncludeDailyTargets] = useState(false);
+  const [includeRatingChanges, setIncludeRatingChanges] = useState(true);
+  const [recentChangeFilter, setRecentChangeFilter] = useState<'all' | 'rating_drop'>('all');
   const [sortBy, setSortBy] = useState<'rating_asc' | 'rating_desc' | 'growth_desc' | 'reviews_desc'>('rating_asc');
 
   // Baseline edit state
@@ -482,7 +484,14 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         }
         lines.push(`🎯 Target: ${targetForDay} Reviews`);
         if (includeRatings) {
-          lines.push(`Average Rating: ${p.averageRating}`);
+          const rDiff = Number(p.ratingDifference ?? 0);
+          if (includeRatingChanges && Math.abs(rDiff) >= 0.05 && p.beforeTodayRating) {
+            const arrow = rDiff < 0 ? '▼' : '▲';
+            const sign = rDiff > 0 ? `+${rDiff}` : `${rDiff}`;
+            lines.push(`Average Rating: ${p.averageRating} (${p.beforeTodayRating} ➔ ${p.averageRating}, ${arrow} ${sign}★)`);
+          } else {
+            lines.push(`Average Rating: ${p.averageRating}`);
+          }
         }
         lines.push(`Current Total: ${p.totalReviews} Reviews`);
         lines.push('');
@@ -596,7 +605,14 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         lines.push(`New Reviews Today: ${effectiveTodayNew}`);
 
         if (includeRatings) {
-          lines.push(`Average Rating: ${p.averageRating}`);
+          const rDiff = Number(p.ratingDifference ?? 0);
+          if (includeRatingChanges && Math.abs(rDiff) >= 0.05 && p.beforeTodayRating) {
+            const arrow = rDiff < 0 ? '▼' : '▲';
+            const sign = rDiff > 0 ? `+${rDiff}` : `${rDiff}`;
+            lines.push(`Average Rating: ${p.averageRating} (${p.beforeTodayRating} ➔ ${p.averageRating}, ${arrow} ${sign}★)`);
+          } else {
+            lines.push(`Average Rating: ${p.averageRating}`);
+          }
         }
 
         if (includeComparison) {
@@ -633,6 +649,19 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         }
         lines.push('');
       }
+
+      if (includeRatingChanges) {
+        const dropEventsToday = (reportData?.recentChanges || []).filter(
+          (ev) => ev.changeType === 'rating_drop' && activeProfiles.some((p) => p.title === ev.title || p.name === ev.locationName)
+        );
+        if (dropEventsToday.length > 0) {
+          lines.push('*Rating Drop Log (Recent):*');
+          dropEventsToday.slice(0, 8).forEach((ev, idx) => {
+            lines.push(`${idx + 1}. ${ev.changedAtDisplay || ev.date} — ${ev.title}: ${ev.previousRating}★ ➔ ${ev.newRating}★ (${ev.ratingDelta}★)`);
+          });
+          lines.push('');
+        }
+      }
     }
 
     if (customNote.trim()) {
@@ -654,6 +683,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     boldProfileNames,
     reportPresetMode,
     includeDailyTargets,
+    includeRatingChanges,
     todayDayIdx,
     selectedStats,
     customNote,
@@ -1200,6 +1230,41 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                 </span>
                               )}
 
+                              {Number(loc.ratingDifference ?? 0) <= -0.05 && (
+                                <span
+                                  className="p-1 px-2 bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0"
+                                  title={loc.ratingChangedAt ? `Rating dropped at ${new Date(loc.ratingChangedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}` : 'Rating dropped compared to previous closing'}
+                                >
+                                  <TrendingDown className="w-3 h-3" />
+                                  <span>
+                                    Rating {loc.beforeTodayRating}★ ➔ {loc.averageRating}★ ({loc.ratingDifference})
+                                    {loc.ratingChangedAt ? ` · ${new Date(loc.ratingChangedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}` : ''}
+                                  </span>
+                                </span>
+                              )}
+
+                              {Number(loc.ratingDifference ?? 0) >= 0.05 && (
+                                <span
+                                  className="p-1 px-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0"
+                                  title={loc.ratingChangedAt ? `Rating increased at ${new Date(loc.ratingChangedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}` : 'Rating increased'}
+                                >
+                                  <TrendingUp className="w-3 h-3" />
+                                  <span>Rating {loc.beforeTodayRating}★ ➔ {loc.averageRating}★ (+{loc.ratingDifference})</span>
+                                </span>
+                              )}
+
+                              {loc.lastRatingDrop && Number(loc.ratingDifference ?? 0) > -0.05 && (
+                                <span
+                                  className="p-1 px-2 bg-amber-50/70 text-amber-800 border border-amber-200 rounded-lg text-[11px] font-semibold flex items-center gap-1 shrink-0"
+                                  title={`Last rating drop logged: ${loc.lastRatingDrop.changedAtDisplay || loc.lastRatingDrop.date}`}
+                                >
+                                  <Clock className="w-3 h-3 text-amber-600" />
+                                  <span>
+                                    Last drop: {loc.lastRatingDrop.date} ({loc.lastRatingDrop.previousRating}★ ➔ {loc.lastRatingDrop.newRating}★)
+                                  </span>
+                                </span>
+                              )}
+
                               {loc.pendingCount > 0 && (
                                 <span className="p-1 px-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0">
                                   <Clock className="w-3 h-3 text-amber-600" />
@@ -1251,6 +1316,96 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 })}
               </div>
             )}
+          </div>
+
+          {/* Rating Drops & Change History Panel */}
+          <div className="card overflow-hidden">
+            <div className="p-3.5 sm:p-4 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <TrendingDown className="w-4 h-4 text-rose-600" />
+                  <span>Rating Drops &amp; Change Log (Last 30 Days)</span>
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Tracks exact date &amp; time when a profile&apos;s rating dropped or review counts changed.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setRecentChangeFilter('all')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer border ${
+                    recentChangeFilter === 'all'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  All ({reportData?.recentChanges?.length || 0})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecentChangeFilter('rating_drop')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer border ${
+                    recentChangeFilter === 'rating_drop'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Rating Drops ({(reportData?.recentChanges || []).filter(e => e.changeType === 'rating_drop').length})
+                </button>
+                {onNavigateTab && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('deepReport')}
+                    className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+                  >
+                    Deep Audit ↗
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {(() => {
+              const filteredChanges = (reportData?.recentChanges || []).filter(
+                ev => recentChangeFilter === 'all' || ev.changeType === 'rating_drop'
+              );
+              if (filteredChanges.length === 0) {
+                return (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    No {recentChangeFilter === 'rating_drop' ? 'rating drops' : 'change events'} logged in the last 30 days.
+                  </div>
+                );
+              }
+              return (
+                <div className="divide-y divide-slate-100 max-h-[260px] overflow-y-auto">
+                  {filteredChanges.slice(0, 30).map((ev, idx) => {
+                    const isDrop = ev.changeType === 'rating_drop' || ev.changeType === 'reviews_dropped';
+                    return (
+                      <div key={`${ev.locationName}-${ev.changedAt}-${idx}`} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-slate-50/70">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-800 truncate">
+                            {ev.title} {ev.staffBracket && <span className="text-emerald-700 font-semibold">{ev.staffBracket}</span>}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {ev.changedAtDisplay || ev.date} · {ev.source || 'sync'}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                            isDrop ? 'bg-rose-100 text-rose-800' : ev.changeType === 'rating_increase' ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-100 text-indigo-800'
+                          }`}>
+                            {ev.changeType === 'rating_drop' && `▼ ${ev.previousRating}★ ➔ ${ev.newRating}★ (${ev.ratingDelta})`}
+                            {ev.changeType === 'rating_increase' && `▲ ${ev.previousRating}★ ➔ ${ev.newRating}★ (+${ev.ratingDelta})`}
+                            {ev.changeType === 'reviews_dropped' && `-${ev.deletedCount} Reviews (${ev.previousTotalReviews ?? '?'} ➔ ${ev.newTotalReviews})`}
+                            {ev.changeType === 'baseline_change' && `Baseline ${ev.previousTotalReviews} ➔ ${ev.newTotalReviews}`}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Formatting & Controls Card */}
@@ -1352,6 +1507,16 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Include Average Star Rating</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeRatingChanges}
+                  onChange={(e) => setIncludeRatingChanges(e.target.checked)}
+                  className="rounded text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>Include Rating Drops / Change Log</span>
               </label>
 
               <label className="flex items-center gap-2 text-slate-700 cursor-pointer">

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { escapeHtml } from '../../utils/htmlUtils';
 import { formatLocalDate, getBusinessShiftedDate } from '../../utils/dateUtils';
+import { ProfileChangeEvent } from '../../types';
 
 interface DeletedEvent {
   date: string;
@@ -45,6 +46,10 @@ interface ProfileHistoryRow {
   deletedReviews: number;
   netChange: number;
   rating: number;
+  previousRating?: number;
+  ratingDelta?: number;
+  ratingChangedAt?: string | null;
+  ratingChangedAtDisplay?: string | null;
 }
 
 interface DeepProfileItem {
@@ -52,6 +57,16 @@ interface DeepProfileItem {
   v4Name?: string | null;
   title: string;
   averageRating: number;
+  startRating?: number;
+  endRating?: number;
+  ratingChangeInRange?: number;
+  ratingDropCount?: number;
+  ratingIncreaseCount?: number;
+  lastRatingDrop?: ProfileChangeEvent | null;
+  lastRatingDropAt?: string | null;
+  lastRatingDropDisplay?: string | null;
+  lastChangeAt?: string | null;
+  lastChangeDisplay?: string | null;
   currentTotalReviews: number;
   repliedCount: number;
   pendingCount: number;
@@ -64,6 +79,8 @@ interface DeepProfileItem {
   rangeDeletedReviews: number;
   netChange: number;
   deletedEvents: DeletedEvent[];
+  ratingDropEvents?: ProfileChangeEvent[];
+  changeEvents?: ProfileChangeEvent[];
   history: ProfileHistoryRow[];
 }
 
@@ -99,6 +116,10 @@ interface DeepReportResponse {
     combinedTotalReviews: number;
     rangeNewReviews: number;
     rangeDeletedReviews: number;
+    rangeRatingDrops?: number;
+    rangeRatingIncreases?: number;
+    profilesWithRatingDrop?: number;
+    totalChangeEvents?: number;
     totalTargetsToday: number;
     totalDeliveredToday: number;
     totalShortfallToday: number;
@@ -108,6 +129,9 @@ interface DeepReportResponse {
   };
   profiles: DeepProfileItem[];
   deletedTimeline: DeletedEvent[];
+  ratingChangesTimeline?: ProfileChangeEvent[];
+  ratingDropsTimeline?: ProfileChangeEvent[];
+  changeTimeline?: ProfileChangeEvent[];
   dailyBreakdown: DailyBreakdownRow[];
   reviews: DeepReviewItem[];
   starDistribution: Record<number, number>;
@@ -129,7 +153,8 @@ export const DeepAuditReportPage: React.FC = () => {
   const [data, setData] = useState<DeepReportResponse | null>(null);
   const [profileOptions, setProfileOptions] = useState<Array<{ id: string; title: string }>>([]);
 
-  const [activeSection, setActiveSection] = useState<'overview' | 'deleted' | 'daily' | 'reviews'>('overview');
+  const [activeSection, setActiveSection] = useState<'overview' | 'ratingChanges' | 'deleted' | 'daily' | 'reviews'>('overview');
+  const [changeLogFilter, setChangeLogFilter] = useState<'all' | 'rating_drop' | 'rating_increase' | 'reviews_dropped'>('all');
   const [starFilter, setStarFilter] = useState<'all' | '5' | '4' | '3' | 'critical'>('all');
   const [replyFilter, setReplyFilter] = useState<'all' | 'replied' | 'pending'>('all');
   const [reviewSearch, setReviewSearch] = useState('');
@@ -197,6 +222,12 @@ export const DeepAuditReportPage: React.FC = () => {
     });
   }, [data, starFilter, replyFilter, reviewSearch]);
 
+  const filteredChangeEvents = useMemo(() => {
+    const list = data?.changeTimeline || [];
+    if (changeLogFilter === 'all') return list;
+    return list.filter((ev) => ev.changeType === changeLogFilter);
+  }, [data?.changeTimeline, changeLogFilter]);
+
   const handleExportCsv = () => {
     if (!data?.profiles) return;
     const headers = [
@@ -204,6 +235,9 @@ export const DeepAuditReportPage: React.FC = () => {
       'Assigned Staff',
       'Phone',
       'Rating',
+      'Range Rating Change',
+      'Rating Drops Count',
+      'Last Rating Drop At',
       'Total Reviews',
       'Today Target',
       'Today Delivered',
@@ -218,6 +252,9 @@ export const DeepAuditReportPage: React.FC = () => {
       `"${p.assignedStaffBracket.replace(/[()]/g, '').replace(/"/g, '""')}"`,
       `"${p.assignedStaffPhone.replace(/"/g, '""')}"`,
       p.averageRating,
+      p.ratingChangeInRange ?? 0,
+      p.ratingDropCount ?? 0,
+      `"${(p.lastRatingDropDisplay || p.lastRatingDrop?.date || '').replace(/"/g, '""')}"`,
       p.currentTotalReviews,
       p.todayTarget,
       p.todayDelivered,
@@ -258,7 +295,13 @@ export const DeepAuditReportPage: React.FC = () => {
       lines.push(
         `📈 Range New: +${p.rangeNewReviews} | 🗑️ Deleted: ${p.rangeDeletedReviews} | Net: ${p.netChange >= 0 ? `+${p.netChange}` : p.netChange}`
       );
-      lines.push(`⭐ Rating: ${Number(p.averageRating).toFixed(1)} | Total Reviews: ${p.currentTotalReviews}`);
+      const ratingDropTxt = (p.ratingChangeInRange ?? 0) !== 0
+        ? ` (${(p.ratingChangeInRange ?? 0) > 0 ? `+${p.ratingChangeInRange}` : p.ratingChangeInRange}★ range)`
+        : '';
+      lines.push(`⭐ Rating: ${Number(p.averageRating).toFixed(1)}${ratingDropTxt} | Total Reviews: ${p.currentTotalReviews}`);
+      if (p.lastRatingDrop) {
+        lines.push(`   ⚠️ Last Rating Drop: ${p.lastRatingDrop.changedAtDisplay || p.lastRatingDrop.date} (${p.lastRatingDrop.previousRating}★ ➔ ${p.lastRatingDrop.newRating}★)`);
+      }
       lines.push('');
     });
 
@@ -266,8 +309,21 @@ export const DeepAuditReportPage: React.FC = () => {
     lines.push('*Overall Summary:*');
     lines.push(`Total Profiles: ${s.totalProfiles} | Combined Reviews: ${s.combinedTotalReviews}`);
     lines.push(`New Reviews (Range): +${s.rangeNewReviews} | Deleted / Dropped: ${s.rangeDeletedReviews}`);
+    lines.push(`Rating Drops (Range): ${s.rangeRatingDrops ?? 0} | Rating Gains: ${s.rangeRatingIncreases ?? 0}`);
     lines.push(`Today's Target: ${s.totalTargetsToday} | Delivered: ${s.totalDeliveredToday} | Shortfall: ${s.totalShortfallToday}`);
     lines.push(`Average Rating: ${Number(s.averageRating).toFixed(1)}★ | Pending Replies: ${s.totalPending}`);
+
+    if (data.ratingDropsTimeline && data.ratingDropsTimeline.length > 0) {
+      lines.push('');
+      lines.push('*Rating Drop / Decreased Log (When Rating Dropped):*');
+      data.ratingDropsTimeline.slice(0, 15).forEach((ev, idx) => {
+        const bracket = ev.staffBracket ? ` ${ev.staffBracket}` : '';
+        lines.push(`${idx + 1}. ${ev.changedAtDisplay || ev.date} — *${ev.title}*${bracket}: ${ev.previousRating}★ ➔ ${ev.newRating}★ (${ev.ratingDelta}★)`);
+        if (ev.staffPhone) {
+          lines.push(`   📞 Phone: ${ev.staffPhone}`);
+        }
+      });
+    }
 
     if (data.deletedTimeline.length > 0) {
       lines.push('');
@@ -345,6 +401,7 @@ export const DeepAuditReportPage: React.FC = () => {
           <div class="kpi"><div class="kpi-l">Combined Reviews</div><div class="kpi-v">${s.combinedTotalReviews}</div></div>
           <div class="kpi"><div class="kpi-l">New Reviews (Range)</div><div class="kpi-v green">+${s.rangeNewReviews}</div></div>
           <div class="kpi"><div class="kpi-l">Deleted / Dropped</div><div class="kpi-v red">${s.rangeDeletedReviews}</div></div>
+          <div class="kpi"><div class="kpi-l">Rating Drops (Range)</div><div class="kpi-v red">${s.rangeRatingDrops ?? 0}</div></div>
           <div class="kpi"><div class="kpi-l">Today Target / Done</div><div class="kpi-v">${s.totalDeliveredToday} / ${s.totalTargetsToday}</div></div>
           <div class="kpi"><div class="kpi-l">Today Shortfall</div><div class="kpi-v red">${s.totalShortfallToday}</div></div>
           <div class="kpi"><div class="kpi-l">Avg Rating</div><div class="kpi-v">${s.averageRating} ★</div></div>
@@ -380,7 +437,33 @@ export const DeepAuditReportPage: React.FC = () => {
           </tbody>
         </table>
 
-        <h2>2. Deleted / Dropped Reviews Timeline (Date-Wise)</h2>
+        <h2>2. Rating Drops &amp; Change Log (Date &amp; Time)</h2>
+        <table>
+          <thead>
+            <tr><th>Date &amp; Time (IST)</th><th>Profile &amp; Staff</th><th>Event</th><th>Rating Change</th><th>Reviews Change</th></tr>
+          </thead>
+          <tbody>
+            ${
+              !data.changeTimeline || data.changeTimeline.length === 0
+                ? '<tr><td colspan="5">No rating or drop changes recorded in this range.</td></tr>'
+                : data.changeTimeline
+                    .slice(0, 40)
+                    .map(
+                      (ev) => `
+                <tr>
+                  <td><strong>${escapeHtml(ev.changedAtDisplay || ev.date)}</strong></td>
+                  <td>${escapeHtml(ev.title)} ${escapeHtml(ev.staffBracket || '')}</td>
+                  <td class="${ev.changeType === 'rating_drop' || ev.changeType === 'reviews_dropped' ? 'red' : 'green'}">${escapeHtml(ev.changeType.replace('_', ' ').toUpperCase())}</td>
+                  <td>${ev.previousRating !== null && ev.newRating !== null ? `${ev.previousRating}★ ➔ ${ev.newRating}★ (${ev.ratingDelta > 0 ? `+${ev.ratingDelta}` : ev.ratingDelta})` : '—'}</td>
+                  <td>${ev.previousTotalReviews !== null ? `${ev.previousTotalReviews} ➔ ${ev.newTotalReviews}` : ev.newTotalReviews}${ev.deletedCount > 0 ? ` (-${ev.deletedCount} del)` : ''}</td>
+                </tr>`
+                    )
+                    .join('')
+            }
+          </tbody>
+        </table>
+
+        <h2>3. Deleted / Dropped Reviews Timeline (Date-Wise)</h2>
         <table>
           <thead>
             <tr><th>Date</th><th>Profile &amp; Staff</th><th>Before</th><th>New</th><th>Closing</th><th>Deleted Count</th></tr>
@@ -556,7 +639,7 @@ export const DeepAuditReportPage: React.FC = () => {
 
       {/* KPI Row */}
       {data && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
           <div className="card p-4">
             <p className="text-[11px] font-bold uppercase text-slate-500">Total Reviews</p>
             <p className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
@@ -573,6 +656,19 @@ export const DeepAuditReportPage: React.FC = () => {
               +{data.summary.rangeNewReviews}
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5">{data.summary.fromDate} → {data.summary.toDate}</p>
+          </div>
+
+          <div className="card p-4 border-rose-200 bg-rose-50/40">
+            <p className="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1">
+              <TrendingDown className="w-3.5 h-3.5" />
+              <span>Rating Drops</span>
+            </p>
+            <p className="text-2xl font-extrabold text-rose-700 mt-1 tabular-nums">
+              {data.summary.rangeRatingDrops ?? 0}
+            </p>
+            <p className="text-[11px] text-rose-700/80 mt-0.5">
+              +{data.summary.rangeRatingIncreases ?? 0} gains · {data.summary.totalChangeEvents ?? 0} events
+            </p>
           </div>
 
           <div className="card p-4 border-rose-200 bg-rose-50/40">
@@ -610,6 +706,7 @@ export const DeepAuditReportPage: React.FC = () => {
       <div className="flex items-center gap-2 flex-wrap">
         {[
           { id: 'overview', label: 'Profiles, Targets & Drops', count: data?.profiles.length },
+          { id: 'ratingChanges', label: 'Rating Drops & Change Log', count: data?.changeTimeline?.length ?? 0 },
           { id: 'deleted', label: 'Deleted Reviews (Date-Wise)', count: data?.deletedTimeline.length },
           { id: 'daily', label: 'Date-Wise Daily Log', count: data?.dailyBreakdown.length },
           { id: 'reviews', label: 'Customer Reviews Deep-Dive', count: filteredReviews.length },
@@ -676,7 +773,22 @@ export const DeepAuditReportPage: React.FC = () => {
                         </div>
                       )}
                     </td>
-                    <td className="p-3 text-center font-bold text-amber-700 tabular-nums">{p.averageRating}★</td>
+                    <td className="p-3 text-center tabular-nums">
+                      <div className="font-bold text-amber-700">{p.averageRating}★</div>
+                      {(p.ratingChangeInRange ?? 0) !== 0 && (
+                        <div className={`text-[10px] font-bold ${(p.ratingChangeInRange ?? 0) < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                          {(p.ratingChangeInRange ?? 0) > 0 ? `▲ +${p.ratingChangeInRange}` : `▼ ${p.ratingChangeInRange}`}★
+                        </div>
+                      )}
+                      {p.lastRatingDrop && (
+                        <div
+                          className="text-[10px] text-rose-700 font-semibold mt-0.5"
+                          title={`Last rating drop: ${p.lastRatingDrop.changedAtDisplay || p.lastRatingDrop.date} (${p.lastRatingDrop.previousRating}★ ➔ ${p.lastRatingDrop.newRating}★)`}
+                        >
+                          Drop: {p.lastRatingDrop.date}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-3 text-center font-bold text-slate-800 tabular-nums">{p.currentTotalReviews}</td>
                     <td className="p-3 text-center font-bold text-indigo-700 tabular-nums">{p.todayTarget}</td>
                     <td className="p-3 text-center font-bold text-slate-800 tabular-nums">{p.todayDelivered}</td>
@@ -718,7 +830,127 @@ export const DeepAuditReportPage: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 2: DELETED / DROPPED REVIEWS BY DATE */}
+      {/* SECTION 2: RATING DROPS & FULL CHANGE AUDIT LOG */}
+      {activeSection === 'ratingChanges' && data && (
+        <div className="card overflow-hidden">
+          <div className="p-4 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Rating Drops ("Rating Kam Kab Hui") &amp; Change Audit Timeline
+              </h3>
+              <p className="text-xs text-slate-500">
+                Exact date and IST timestamp for every rating drop, rating improvement, and review count drop across profiles.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap text-xs">
+              {[
+                { key: 'all', label: `All Changes (${data.changeTimeline?.length ?? 0})` },
+                { key: 'rating_drop', label: `Rating Drops (${data.summary.rangeRatingDrops ?? 0})` },
+                { key: 'rating_increase', label: `Rating Gains (${data.summary.rangeRatingIncreases ?? 0})` },
+                { key: 'reviews_dropped', label: 'Reviews Dropped' },
+              ].map((btn) => (
+                <button
+                  key={btn.key}
+                  type="button"
+                  onClick={() => setChangeLogFilter(btn.key as any)}
+                  className={`px-2.5 py-1.5 rounded-lg font-bold cursor-pointer border transition-colors ${
+                    changeLogFilter === btn.key
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredChangeEvents.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-500">
+              No rating drops or change events recorded for the selected filter in {data.summary.fromDate} → {data.summary.toDate}.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 text-slate-600 uppercase text-[10px] font-bold border-b border-slate-200">
+                  <tr>
+                    <th className="p-3">Date &amp; Time (IST)</th>
+                    <th className="p-3">Profile &amp; Assigned Staff</th>
+                    <th className="p-3 text-center">Change Event</th>
+                    <th className="p-3 text-center">Rating Before ➔ After</th>
+                    <th className="p-3 text-center">Reviews Before ➔ After</th>
+                    <th className="p-3 text-right">Source</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredChangeEvents.map((ev, idx) => {
+                    const isDrop = ev.changeType === 'rating_drop' || ev.changeType === 'reviews_dropped';
+                    const isGain = ev.changeType === 'rating_increase';
+                    return (
+                      <tr key={`${ev.locationName}-${ev.changedAt}-${idx}`} className={isDrop ? 'hover:bg-rose-50/40' : 'hover:bg-slate-50'}>
+                        <td className="p-3 whitespace-nowrap">
+                          <div className="font-bold text-slate-900 tabular-nums">{ev.date}</div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">{ev.changedAtDisplay || ev.changedAt}</div>
+                        </td>
+                        <td className="p-3">
+                          <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                            <span>{ev.title}</span>
+                            {ev.staffBracket && (
+                              <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded font-semibold">
+                                {ev.staffBracket}
+                              </span>
+                            )}
+                          </div>
+                          {ev.staffPhone && <div className="text-[11px] text-indigo-700">📞 {ev.staffPhone}</div>}
+                        </td>
+                        <td className="p-3 text-center">
+                          <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                            isDrop
+                              ? 'bg-rose-100 text-rose-800'
+                              : isGain
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-indigo-100 text-indigo-800'
+                          }`}>
+                            {ev.changeType === 'rating_drop' && '▼ Rating Dropped'}
+                            {ev.changeType === 'rating_increase' && '▲ Rating Increased'}
+                            {ev.changeType === 'reviews_dropped' && `🗑️ -${ev.deletedCount} Reviews Dropped`}
+                            {ev.changeType === 'baseline_change' && 'Baseline Edited'}
+                          </span>
+                        </td>
+                        <td className="p-3 text-center tabular-nums">
+                          {ev.previousRating !== null && ev.newRating !== null ? (
+                            <span className="font-bold">
+                              {ev.previousRating}★ ➔{' '}
+                              <span className={ev.ratingDelta < 0 ? 'text-rose-700' : ev.ratingDelta > 0 ? 'text-emerald-700' : 'text-slate-800'}>
+                                {ev.newRating}★
+                              </span>
+                              {ev.ratingDelta !== 0 && (
+                                <span className={`ml-1 text-[10px] ${ev.ratingDelta < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                  ({ev.ratingDelta > 0 ? `+${ev.ratingDelta}` : ev.ratingDelta})
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="p-3 text-center tabular-nums font-semibold text-slate-700">
+                          {ev.previousTotalReviews !== null ? `${ev.previousTotalReviews} ➔ ${ev.newTotalReviews}` : ev.newTotalReviews}
+                        </td>
+                        <td className="p-3 text-right text-[11px] text-slate-500">
+                          {ev.source || 'sync'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SECTION 3: DELETED / DROPPED REVIEWS BY DATE */}
       {activeSection === 'deleted' && data && (
         <div className="card overflow-hidden">
           <div className="p-4 border-b border-slate-100 bg-rose-50/40 flex items-center justify-between flex-wrap gap-2">
@@ -951,7 +1183,14 @@ export const DeepAuditReportPage: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              <h4 className="text-xs font-bold uppercase text-slate-600">Date-by-Date History</h4>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h4 className="text-xs font-bold uppercase text-slate-600">Date-by-Date History &amp; Rating Changes</h4>
+                {selectedProfile.lastRatingDrop && (
+                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                    Last Rating Drop: {selectedProfile.lastRatingDrop.changedAtDisplay || selectedProfile.lastRatingDrop.date} ({selectedProfile.lastRatingDrop.previousRating}★ ➔ {selectedProfile.lastRatingDrop.newRating}★)
+                  </span>
+                )}
+              </div>
               <div className="overflow-x-auto border border-slate-200 rounded-lg">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-100 text-[10px] uppercase text-slate-600">
@@ -961,7 +1200,7 @@ export const DeepAuditReportPage: React.FC = () => {
                       <th className="p-2 text-center">New</th>
                       <th className="p-2 text-center">Deleted</th>
                       <th className="p-2 text-center">Closing</th>
-                      <th className="p-2 text-center">Rating</th>
+                      <th className="p-2 text-center">Rating &amp; Change</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -981,7 +1220,17 @@ export const DeepAuditReportPage: React.FC = () => {
                             {h.deletedReviews > 0 ? `-${h.deletedReviews}` : '0'}
                           </td>
                           <td className="p-2 text-center font-bold tabular-nums">{h.total}</td>
-                          <td className="p-2 text-center tabular-nums">{h.rating}★</td>
+                          <td className="p-2 text-center tabular-nums">
+                            <span className="font-bold text-amber-700">{h.rating}★</span>
+                            {(h.ratingDelta ?? 0) !== 0 && (
+                              <div className={`text-[10px] font-bold ${(h.ratingDelta ?? 0) < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                {h.previousRating}★ ➔ {h.rating}★ ({(h.ratingDelta ?? 0) > 0 ? `+${h.ratingDelta}` : h.ratingDelta})
+                              </div>
+                            )}
+                            {h.ratingChangedAtDisplay && (
+                              <div className="text-[10px] text-slate-500">{h.ratingChangedAtDisplay}</div>
+                            )}
+                          </td>
                         </tr>
                       ))
                     )}
@@ -989,6 +1238,30 @@ export const DeepAuditReportPage: React.FC = () => {
                 </table>
               </div>
             </div>
+
+            {selectedProfile.changeEvents && selectedProfile.changeEvents.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase text-slate-600">Recorded Change &amp; Rating Drop Log</h4>
+                <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                  {selectedProfile.changeEvents.map((ev, idx) => (
+                    <div key={`${ev.changedAt}-${idx}`} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span className={`font-bold ${ev.changeType === 'rating_drop' || ev.changeType === 'reviews_dropped' ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          {ev.changeType === 'rating_drop' && `Rating Dropped (${ev.previousRating}★ ➔ ${ev.newRating}★)`}
+                          {ev.changeType === 'rating_increase' && `Rating Increased (${ev.previousRating}★ ➔ ${ev.newRating}★)`}
+                          {ev.changeType === 'reviews_dropped' && `-${ev.deletedCount} Reviews Dropped (${ev.previousTotalReviews} ➔ ${ev.newTotalReviews})`}
+                          {ev.changeType === 'baseline_change' && `Baseline Updated (${ev.previousTotalReviews} ➔ ${ev.newTotalReviews})`}
+                        </span>
+                        <span className="text-slate-500 ml-2">({ev.source || 'sync'})</span>
+                      </div>
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap tabular-nums">
+                        {ev.changedAtDisplay || ev.date}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

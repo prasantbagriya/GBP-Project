@@ -110,6 +110,27 @@ export interface TeamMember {
   created_at?: string | null;
 }
 
+export interface ProfileChangeEvent {
+  id?: number;
+  date: string;
+  changedAt: string;
+  changedAtDisplay?: string;
+  locationName: string;
+  v4Name?: string | null;
+  title: string;
+  staffBracket?: string;
+  staffPhone?: string;
+  changeType: 'rating_drop' | 'rating_increase' | 'reviews_dropped' | 'baseline_change' | string;
+  previousRating: number | null;
+  newRating: number | null;
+  ratingDelta: number;
+  previousTotalReviews: number | null;
+  newTotalReviews: number;
+  reviewsDelta: number;
+  deletedCount: number;
+  source?: string;
+}
+
 export interface ProfileReportItem {
   id: string;
   name: string;
@@ -122,6 +143,14 @@ export interface ProfileReportItem {
   todayNewReviews: number;
   difference: number;
   averageRating: number;
+  beforeTodayRating?: number;
+  previousRating?: number;
+  ratingDifference?: number;
+  ratingChangeType?: 'drop' | 'increase' | 'same' | string;
+  ratingChangedAt?: string | null;
+  lastRatingDrop?: ProfileChangeEvent | null;
+  lastChangeAt?: string | null;
+  lastChange?: ProfileChangeEvent | null;
   repliedCount: number;
   pendingCount: number;
   reviewLink?: string;
@@ -141,6 +170,7 @@ export interface MultiProfileReportData {
   userEmail?: string;
   generatedAt: string;
   locations: ProfileReportItem[];
+  recentChanges?: ProfileChangeEvent[];
   overall: {
     totalProfiles: number;
     totalReviews: number;

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\ProfileChangeLog;
 use App\Models\ReviewReportItem;
 use App\Models\User;
 use Carbon\Carbon;
@@ -229,5 +230,108 @@ class DeepAuditReportTest extends TestCase
         $memberNextWeek->assertOk()
             ->assertJsonPath('targets.locations/hosp.dailyTargets', [9, 9, 9, 9, 9, 9, 9])
             ->assertJsonMissingPath('targets.locations/col');
+    }
+
+    public function test_deep_report_tracks_rating_drops_and_change_timeline_with_strict_isolation(): void
+    {
+        $admin = User::factory()->create([
+            'role' => 'admin',
+            'status' => 'active',
+        ]);
+        $hospitalMember = User::factory()->create([
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince Hospital, Sikar',
+        ]);
+
+        // Seed 3 days of Prince Hospital: 4.8 -> 4.6 (drop on Dec 17) -> 4.7 (gain on Dec 18)
+        ReviewReportItem::create([
+            'report_date' => '2026-12-16',
+            'location_name' => 'accounts/1/locations/hosp',
+            'title' => 'Prince Hospital, Sikar',
+            'total_reviews' => 375,
+            'before_today_reviews' => 373,
+            'today_new_reviews' => 2,
+            'difference' => 2,
+            'average_rating' => 4.8,
+        ]);
+        ReviewReportItem::create([
+            'report_date' => '2026-12-17',
+            'location_name' => 'accounts/1/locations/hosp',
+            'title' => 'Prince Hospital, Sikar',
+            'total_reviews' => 377,
+            'before_today_reviews' => 375,
+            'today_new_reviews' => 2,
+            'difference' => 2,
+            'average_rating' => 4.6,
+        ]);
+        ReviewReportItem::create([
+            'report_date' => '2026-12-18',
+            'location_name' => 'accounts/1/locations/hosp',
+            'title' => 'Prince Hospital, Sikar',
+            'total_reviews' => 380,
+            'before_today_reviews' => 377,
+            'today_new_reviews' => 3,
+            'difference' => 3,
+            'average_rating' => 4.7,
+        ]);
+
+        // Seed College rating drop on Dec 18 (should NOT leak to hospitalMember)
+        ReviewReportItem::create([
+            'report_date' => '2026-12-17',
+            'location_name' => 'accounts/1/locations/col',
+            'title' => 'Prince College, Sikar',
+            'total_reviews' => 210,
+            'before_today_reviews' => 209,
+            'today_new_reviews' => 1,
+            'difference' => 1,
+            'average_rating' => 4.9,
+        ]);
+        ReviewReportItem::create([
+            'report_date' => '2026-12-18',
+            'location_name' => 'accounts/1/locations/col',
+            'title' => 'Prince College, Sikar',
+            'total_reviews' => 209,
+            'before_today_reviews' => 210,
+            'today_new_reviews' => 0,
+            'difference' => -1,
+            'average_rating' => 4.7,
+        ]);
+
+        $adminRes = $this->actingAs($admin)
+            ->getJson('/api/gbp/deep-report?from=2026-12-16&to=2026-12-18');
+
+        $adminRes->assertOk()
+            ->assertJsonPath('summary.rangeRatingDrops', 2)
+            ->assertJsonPath('summary.rangeRatingIncreases', 1)
+            ->assertJsonPath('summary.profilesWithRatingDrop', 2)
+            ->assertJsonCount(2, 'ratingDropsTimeline')
+            ->assertJsonCount(3, 'ratingChangesTimeline');
+
+        // Repeated GET must remain idempotent with zero duplicate ProfileChangeLog entries
+        $this->actingAs($admin)
+            ->getJson('/api/gbp/deep-report?from=2026-12-16&to=2026-12-18')
+            ->assertOk();
+
+        $this->assertEquals(2, ProfileChangeLog::where('change_type', 'rating_drop')->count());
+        $this->assertEquals(1, ProfileChangeLog::where('change_type', 'rating_increase')->count());
+
+        $hospProfile = collect($adminRes->json('profiles'))->firstWhere('title', 'Prince Hospital, Sikar');
+        $this->assertNotNull($hospProfile);
+        $this->assertEquals(-0.1, $hospProfile['ratingChangeInRange']);
+        $this->assertEquals(1, $hospProfile['ratingDropCount']);
+        $this->assertSame('2026-12-17', $hospProfile['lastRatingDrop']['date']);
+        $this->assertEquals(4.8, $hospProfile['lastRatingDrop']['previousRating']);
+        $this->assertEquals(4.6, $hospProfile['lastRatingDrop']['newRating']);
+
+        // Member strictly sees only their own wing's rating drops/changes
+        $memberRes = $this->actingAs($hospitalMember)
+            ->getJson('/api/gbp/deep-report?from=2026-12-16&to=2026-12-18');
+
+        $memberRes->assertOk()
+            ->assertJsonPath('summary.totalProfiles', 1)
+            ->assertJsonPath('summary.rangeRatingDrops', 1)
+            ->assertJsonCount(1, 'ratingDropsTimeline')
+            ->assertJsonPath('ratingDropsTimeline.0.title', 'Prince Hospital, Sikar');
     }
 }

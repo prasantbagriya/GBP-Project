@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\ProfileChangeLog;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -384,5 +385,93 @@ class DailyGrowthReportTest extends TestCase
         $this->assertEquals(423, $loc['beforeTodayReviews']); // Today's opening baseline is yesterday's closing (423), NOT 420!
         $this->assertEquals(0, $loc['difference']); // Today's growth is 0 (resets for new day!)
         $this->assertEquals(0, $loc['todayNewReviews']); // Today's new reviews is 0!
+    }
+
+    public function test_live_refresh_records_timestamped_rating_drop_without_duplicating_and_isolates_recent_changes(): void
+    {
+        $userEmail = 'rating-drop-test@example.com';
+        $tokenPayload = [
+            'access_token' => 'ya29.rating-token',
+            'refresh_token' => '1//test-refresh',
+            'expires_in' => 3599,
+            'created' => time(),
+            'user_email' => $userEmail,
+        ];
+        Cache::forever('gbp_persistent_google_token', $tokenPayload);
+        Cache::forever('gbp_system_google_token', $tokenPayload);
+
+        $tz = 'Asia/Kolkata';
+        $nowIst = Carbon::now($tz);
+        $todayDate = $nowIst->hour < 5 ? $nowIst->copy()->subDay()->toDateString() : $nowIst->toDateString();
+        $yesterdayDate = Carbon::createFromFormat('Y-m-d', $todayDate, $tz)->subDay()->toDateString();
+
+        $hospLoc = 'accounts/111/locations/hosp-drop';
+        $colLoc = 'accounts/111/locations/col-drop';
+
+        Cache::forever('gbp_daily_snap_'.md5($hospLoc)."_{$yesterdayDate}", [
+            'total' => 300,
+            'rating' => 4.8,
+            'date' => $yesterdayDate,
+        ]);
+        Cache::forever('gbp_daily_snap_'.md5($colLoc)."_{$yesterdayDate}", [
+            'total' => 200,
+            'rating' => 4.7,
+            'date' => $yesterdayDate,
+        ]);
+
+        Cache::forever('gbp_locations_'.md5($userEmail), [
+            ['name' => $hospLoc, 'v4Name' => $hospLoc, 'title' => 'Prince Hospital, Sikar'],
+            ['name' => $colLoc, 'v4Name' => $colLoc, 'title' => 'Prince College, Sikar'],
+        ]);
+
+        Http::fake([
+            "https://mybusiness.googleapis.com/v4/{$hospLoc}/reviews*" => Http::response([
+                'totalReviewCount' => 302,
+                'averageRating' => 4.6,
+                'reviews' => [],
+            ], 200),
+            "https://mybusiness.googleapis.com/v4/{$colLoc}/reviews*" => Http::response([
+                'totalReviewCount' => 203,
+                'averageRating' => 4.8,
+                'reviews' => [],
+            ], 200),
+        ]);
+
+        $firstRes = $this->getJson('/api/gbp/multi-profile-report?refresh=true');
+        $firstRes->assertOk();
+
+        $hospItem = collect($firstRes->json('locations'))->firstWhere('id', $hospLoc);
+        $colItem = collect($firstRes->json('locations'))->firstWhere('id', $colLoc);
+
+        $this->assertEquals(4.8, $hospItem['beforeTodayRating']);
+        $this->assertEquals(-0.2, $hospItem['ratingDifference']);
+        $this->assertSame('drop', $hospItem['ratingChangeType']);
+        $this->assertNotEmpty($hospItem['ratingChangedAt']);
+        $this->assertNotNull($hospItem['lastRatingDrop']);
+        $this->assertEquals(4.8, $hospItem['lastRatingDrop']['previousRating']);
+        $this->assertEquals(4.6, $hospItem['lastRatingDrop']['newRating']);
+
+        $this->assertEquals(4.7, $colItem['beforeTodayRating']);
+        $this->assertEquals(0.1, $colItem['ratingDifference']);
+        $this->assertSame('increase', $colItem['ratingChangeType']);
+
+        // Second refresh with same ratings must NOT create duplicate rating_drop / rating_increase rows
+        $secondRes = $this->getJson('/api/gbp/multi-profile-report?refresh=true');
+        $secondRes->assertOk();
+
+        $this->assertEquals(1, ProfileChangeLog::where('location_name', $hospLoc)->where('change_type', 'rating_drop')->count());
+        $this->assertEquals(1, ProfileChangeLog::where('location_name', $colLoc)->where('change_type', 'rating_increase')->count());
+
+        // Hospital member only sees Hospital recentChanges, never College changes
+        $hospMember = User::factory()->create([
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince Hospital, Sikar',
+        ]);
+        $memberRes = $this->actingAs($hospMember)->getJson('/api/gbp/multi-profile-report');
+        $memberRes->assertOk();
+        $recentTitles = collect($memberRes->json('recentChanges'))->pluck('title')->all();
+        $this->assertContains('Prince Hospital, Sikar', $recentTitles);
+        $this->assertNotContains('Prince College, Sikar', $recentTitles);
     }
 }
