@@ -1090,9 +1090,12 @@
                     }, 50);
                 }
 
+                var shouldAutoScroll = isInitial || type === 'visitor' || (chatStream.scrollHeight - chatStream.scrollTop - chatStream.clientHeight < 140);
                 group.appendChild(content);
                 chatStream.appendChild(group);
-                chatStream.scrollTop = chatStream.scrollHeight;
+                if (shouldAutoScroll) {
+                    chatStream.scrollTop = chatStream.scrollHeight;
+                }
 
                 if (!isInitial && type !== 'visitor') {
                     playChime();
@@ -1201,11 +1204,11 @@
                 });
             }
 
-            // Polling sync
+            // Polling sync (completely silent in background, pauses when tab is hidden)
             function startPolling() {
                 setInterval(function() {
-                    if (!conversationUuid || !visitorToken) return;
-                    fetch('/api/chat/public/sync?conversation_uuid=' + encodeURIComponent(conversationUuid) + '&visitor_token=' + encodeURIComponent(visitorToken) + '&after_id=' + lastMessageId)
+                    if (document.hidden || !conversationUuid || !visitorToken) return;
+                    fetch('/api/chat/public/sync?conversation_uuid=' + encodeURIComponent(conversationUuid) + '&visitor_token=' + encodeURIComponent(visitorToken) + '&after_id=' + lastMessageId, { cache: 'no-store' })
                     .then(function(res) { return res.json(); })
                     .then(function(data) {
                         if (data.success && data.messages) {
@@ -1230,8 +1233,9 @@
                         }
                         if (data.assigned_agent) {
                             var statusEl = document.getElementById('widget-status');
-                            if (statusEl) {
-                                statusEl.innerText = 'Connected with ' + data.assigned_agent.name;
+                            var nextStatus = 'Connected with ' + data.assigned_agent.name;
+                            if (statusEl && statusEl.innerText !== nextStatus) {
+                                statusEl.innerText = nextStatus;
                             }
                         }
                     })

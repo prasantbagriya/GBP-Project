@@ -42,6 +42,65 @@ interface ChatInboxProps {
   panelUser: PanelUser | null;
 }
 
+const getConversationsSignature = (list: ChatConversationItem[]): string =>
+  JSON.stringify(
+    list.map(c => [
+      c.uuid,
+      c.status,
+      c.visitor_name,
+      c.last_message_at,
+      c.assigned_user?.id ?? null,
+      c.assigned_user?.name ?? null,
+      c.last_message?.created_at ?? null,
+      c.last_message?.content ?? null,
+      c.last_message?.sender_type ?? null,
+      c.last_message?.sender_name ?? null,
+      (c as any).widget?.name ?? null,
+    ])
+  );
+
+const getConversationSignature = (conv: ChatConversationItem | null): string =>
+  JSON.stringify(
+    conv
+      ? [
+          conv.uuid,
+          conv.status,
+          conv.priority,
+          conv.visitor_name,
+          conv.visitor_email,
+          conv.visitor_phone,
+          conv.visitor_ip,
+          conv.visitor_city,
+          conv.visitor_page_url,
+          conv.visitor_referrer,
+          conv.assigned_user?.id ?? null,
+          conv.assigned_user?.name ?? null,
+          conv.last_message_at,
+          conv.resolved_at,
+          conv.csat_rating,
+          conv.csat_feedback,
+          conv.collected_data ?? null,
+        ]
+      : null
+  );
+
+const getMessagesSignature = (list: ChatMessageItem[]): string =>
+  JSON.stringify(
+    list.map(m => [
+      m.id,
+      m.uuid,
+      m.sender_type,
+      m.sender_name,
+      m.message_type,
+      m.content,
+      m.is_read,
+      m.metadata ?? null,
+    ])
+  );
+
+const getTeamSignature = (list: Array<{ id: number; name: string; email: string; role: string }>): string =>
+  JSON.stringify(list.map(t => [t.id, t.name, t.email, t.role]));
+
 export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
   const [conversations, setConversations] = useState<ChatConversationItem[]>([]);
   const [counts, setCounts] = useState({ all: 0, unassigned: 0, mine: 0, bot: 0, resolved: 0 });
@@ -76,11 +135,35 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const lastMessageIdRef = useRef<number>(0);
+  const hasLoadedListRef = useRef(false);
+  const listReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const isFetchingListRef = useRef(false);
+  const isFetchingDetailRef = useRef(false);
+  const pendingScrollRef = useRef<'auto' | 'smooth' | null>(null);
+  const activeFilterRef = useRef(activeFilter);
+  const searchQueryRef = useRef(searchQuery);
+  const selectedUuidRef = useRef(selectedUuid);
+  const soundEnabledRef = useRef(soundEnabled);
+  const conversationsSigRef = useRef('');
+  const countsSigRef = useRef('');
+  const conversationSigRef = useRef('');
+  const messagesSigRef = useRef('');
+  const teamMembersSigRef = useRef('');
+  const threadCacheRef = useRef<
+    Map<string, { conversation: ChatConversationItem; messages: ChatMessageItem[] }>
+  >(new Map());
+
+  activeFilterRef.current = activeFilter;
+  searchQueryRef.current = searchQuery;
+  selectedUuidRef.current = selectedUuid;
+  soundEnabledRef.current = soundEnabled;
 
   // Synthesize pleasant sound notification using Web Audio API
   const playNotificationSound = () => {
-    if (!soundEnabled) return;
+    if (!soundEnabledRef.current) return;
     try {
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
       const osc = audioCtx.createOscillator();
@@ -97,66 +180,138 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
     } catch (_) {}
   };
 
-  // Fetch conversations list
+  // Fetch conversations list (silent background sync never shows spinner or triggers unnecessary re-renders)
   const fetchConversations = async (silent = false) => {
-    if (!silent) setLoadingList(true);
+    if (silent && isFetchingListRef.current) return;
+    const reqId = ++listReqIdRef.current;
+    const showLoader = !silent && !hasLoadedListRef.current;
+    if (showLoader) setLoadingList(true);
+    isFetchingListRef.current = true;
     try {
       const params = new URLSearchParams({
-        filter: activeFilter,
-        search: searchQuery
+        filter: activeFilterRef.current,
+        search: searchQueryRef.current
       });
-      const res = await fetch(`/api/chat/admin/conversations?${params.toString()}`);
+      const res = await fetch(`/api/chat/admin/conversations?${params.toString()}`, {
+        cache: 'no-store'
+      });
       const data = await res.json();
+      if (reqId !== listReqIdRef.current) return;
+
       if (data.success) {
-        setConversations(data.conversations || []);
-        if (data.counts) setCounts(data.counts);
+        hasLoadedListRef.current = true;
+        const nextConversations: ChatConversationItem[] = data.conversations || [];
+        const nextSig = getConversationsSignature(nextConversations);
+        if (nextSig !== conversationsSigRef.current) {
+          conversationsSigRef.current = nextSig;
+          setConversations(nextConversations);
+        }
+
+        if (data.counts) {
+          const nextCountsSig = JSON.stringify(data.counts);
+          if (nextCountsSig !== countsSigRef.current) {
+            countsSigRef.current = nextCountsSig;
+            setCounts(data.counts);
+          }
+        }
 
         // Auto-select first if none selected on desktop
-        if (!selectedUuid && data.conversations.length > 0 && window.innerWidth >= 1024) {
-          setSelectedUuid(data.conversations[0].uuid);
+        if (!selectedUuidRef.current && nextConversations.length > 0 && window.innerWidth >= 1024) {
+          setSelectedUuid(nextConversations[0].uuid);
         }
       }
     } catch (err) {
-      console.error('Failed to load conversations', err);
+      if (!silent) console.error('Failed to load conversations', err);
     } finally {
-      if (!silent) setLoadingList(false);
+      if (reqId === listReqIdRef.current) {
+        isFetchingListRef.current = false;
+      }
+      if (showLoader) setLoadingList(false);
     }
   };
 
-  // Fetch full details & messages of selected conversation
+  // Fetch full details & messages of selected conversation silently after initial load
   const fetchConversationDetails = async (uuid: string, silent = false) => {
-    if (!silent) setLoadingMessages(true);
+    if (!uuid || (silent && isFetchingDetailRef.current)) return;
+    const reqId = ++detailReqIdRef.current;
+    const hasCached = threadCacheRef.current.has(uuid);
+    const showLoader = !silent && !hasCached;
+    if (showLoader) setLoadingMessages(true);
+    isFetchingDetailRef.current = true;
     try {
-      const res = await fetch(`/api/chat/admin/conversations/${uuid}`);
+      const res = await fetch(`/api/chat/admin/conversations/${uuid}`, {
+        cache: 'no-store'
+      });
       const data = await res.json();
+      if (reqId !== detailReqIdRef.current || selectedUuidRef.current !== uuid) return;
+
       if (data.success) {
-        setSelectedConversation(data.conversation);
-        setMessages(data.messages || []);
-        if (data.team_members) setTeamMembers(data.team_members);
+        const nextConv: ChatConversationItem = data.conversation;
+        const nextMessages: ChatMessageItem[] = data.messages || [];
+
+        const prevMaxId = lastMessageIdRef.current;
+        const maxId = nextMessages.length > 0 ? Math.max(...nextMessages.map(m => Number(m.id) || 0)) : 0;
+
+        // Check scroll position before updating messages DOM
+        const container = messagesContainerRef.current;
+        const isNearBottom = !container || container.scrollHeight - container.scrollTop - container.clientHeight < 140;
+
+        threadCacheRef.current.set(uuid, { conversation: nextConv, messages: nextMessages });
+
+        const nextConvSig = getConversationSignature(nextConv);
+        if (nextConvSig !== conversationSigRef.current) {
+          conversationSigRef.current = nextConvSig;
+          setSelectedConversation(nextConv);
+        }
+
+        const nextMsgSig = getMessagesSignature(nextMessages);
+        if (nextMsgSig !== messagesSigRef.current) {
+          messagesSigRef.current = nextMsgSig;
+          if (!silent) {
+            pendingScrollRef.current = 'auto';
+          } else if (maxId > prevMaxId && isNearBottom) {
+            pendingScrollRef.current = 'smooth';
+          } else {
+            pendingScrollRef.current = null;
+          }
+          setMessages(nextMessages);
+        }
+
+        if (data.team_members) {
+          const nextTeamSig = getTeamSignature(data.team_members);
+          if (nextTeamSig !== teamMembersSigRef.current) {
+            teamMembersSigRef.current = nextTeamSig;
+            setTeamMembers(data.team_members);
+          }
+        }
 
         // Check for new message sound
-        if (data.messages && data.messages.length > 0) {
-          const maxId = Math.max(...data.messages.map((m: any) => m.id));
-          if (lastMessageIdRef.current > 0 && maxId > lastMessageIdRef.current) {
-            const latestMsg = data.messages.find((m: any) => m.id === maxId);
+        if (maxId > 0) {
+          if (prevMaxId > 0 && maxId > prevMaxId) {
+            const latestMsg = nextMessages.find(m => Number(m.id) === maxId);
             if (latestMsg && latestMsg.sender_type === 'visitor') {
               playNotificationSound();
             }
           }
           lastMessageIdRef.current = maxId;
+        } else {
+          lastMessageIdRef.current = 0;
         }
       }
     } catch (err) {
-      console.error('Failed to fetch conversation details', err);
+      if (!silent) console.error('Failed to fetch conversation details', err);
     } finally {
-      if (!silent) setLoadingMessages(false);
+      if (reqId === detailReqIdRef.current) {
+        isFetchingDetailRef.current = false;
+      }
+      if (showLoader) setLoadingMessages(false);
     }
   };
 
-  // Fetch canned responses
+  // Fetch canned responses once on mount
   const fetchCanned = async () => {
     try {
-      const res = await fetch('/api/chat/admin/canned-responses');
+      const res = await fetch('/api/chat/admin/canned-responses', { cache: 'no-store' });
       const data = await res.json();
       if (data.success) {
         setCannedResponses(data.canned_responses || []);
@@ -167,32 +322,76 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
   };
 
   useEffect(() => {
-    fetchConversations();
     fetchCanned();
+  }, []);
+
+  // Re-fetch conversation list without spinner flicker on filter/search change
+  useEffect(() => {
+    if (!hasLoadedListRef.current) {
+      fetchConversations(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      fetchConversations(true);
+    }, searchQuery ? 200 : 0);
+    return () => window.clearTimeout(timer);
   }, [activeFilter, searchQuery]);
 
+  // Switch active conversation instantaneously from memory cache when available, then silently sync
   useEffect(() => {
-    if (selectedUuid) {
-      fetchConversationDetails(selectedUuid);
+    if (!selectedUuid) return;
+    selectedUuidRef.current = selectedUuid;
+    const cached = threadCacheRef.current.get(selectedUuid);
+    if (cached) {
+      conversationSigRef.current = getConversationSignature(cached.conversation);
+      messagesSigRef.current = getMessagesSignature(cached.messages);
+      lastMessageIdRef.current =
+        cached.messages.length > 0 ? Math.max(...cached.messages.map(m => Number(m.id) || 0)) : 0;
+      pendingScrollRef.current = 'auto';
+      setSelectedConversation(cached.conversation);
+      setMessages(cached.messages);
+      setLoadingMessages(false);
+      fetchConversationDetails(selectedUuid, true);
+    } else {
+      conversationSigRef.current = '';
+      messagesSigRef.current = '';
+      lastMessageIdRef.current = 0;
+      pendingScrollRef.current = 'auto';
+      fetchConversationDetails(selectedUuid, false);
     }
   }, [selectedUuid]);
 
-  // Real-time polling & sync
+  // Single silent background sync loop (uses refs so search/filter state is never stale, pauses in hidden tabs)
   useEffect(() => {
-    const interval = setInterval(() => {
+    const runSilentSync = () => {
+      if (document.visibilityState === 'hidden') return;
       fetchConversations(true);
-      if (selectedUuid) {
-        fetchConversationDetails(selectedUuid, true);
+      if (selectedUuidRef.current) {
+        fetchConversationDetails(selectedUuidRef.current, true);
       }
-    }, 4000);
+    };
 
-    return () => clearInterval(interval);
-  }, [selectedUuid, activeFilter]);
+    const interval = window.setInterval(runSilentSync, 4000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runSilentSync();
+      }
+    };
 
-  // Scroll to bottom on new messages
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  // Scroll to bottom ONLY when explicitly requested (open chat, send message, or new message while near bottom)
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    const behavior = pendingScrollRef.current;
+    if (!behavior) return;
+    pendingScrollRef.current = null;
+    messagesEndRef.current?.scrollIntoView({ behavior });
+  }, [messages, selectedUuid]);
 
   // Select a conversation and switch to chat view immediately
   const handleOpenConversation = (uuid: string) => {
@@ -222,9 +421,23 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
       });
       const data = await res.json();
       if (res.ok && data.success && data.message) {
-        setMessages(prev => [...prev, data.message]);
+        // Invalidate any older in-flight thread poll so it cannot briefly remove the newly sent message
+        detailReqIdRef.current += 1;
+        isFetchingDetailRef.current = false;
+        pendingScrollRef.current = 'smooth';
+        setMessages(prev => {
+          const next = [...prev, data.message];
+          messagesSigRef.current = getMessagesSignature(next);
+          if (selectedConversation) {
+            threadCacheRef.current.set(selectedUuid, { conversation: selectedConversation, messages: next });
+          }
+          if (Number(data.message.id) > lastMessageIdRef.current) {
+            lastMessageIdRef.current = Number(data.message.id);
+          }
+          return next;
+        });
         setReplyText('');
-        // Refresh conversation list state
+        // Refresh conversation list state silently
         fetchConversations(true);
       } else {
         console.warn('Failed to send message:', data);
@@ -691,7 +904,7 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
             </div>
 
             {/* Message Stream */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5 bg-slate-50/30">
+            <div ref={messagesContainerRef} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5 bg-slate-50/30">
               {loadingMessages ? (
                 <div className="p-8 text-center text-slate-400">
                   <RefreshCw className="w-5 h-5 animate-spin mx-auto text-indigo-500" />
@@ -750,7 +963,7 @@ export const ChatInbox: React.FC<ChatInboxProps> = ({ panelUser }) => {
                       key={m.uuid}
                       className={`flex items-start gap-2.5 max-w-[88%] sm:max-w-[80%] ${
                         isAgent ? 'ml-auto flex-row-reverse' : ''
-                      } group animate-in fade-in duration-150`}
+                      } group`}
                     >
                       {/* Coss Avatar */}
                       <div
