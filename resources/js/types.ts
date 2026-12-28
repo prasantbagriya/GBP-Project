@@ -141,6 +141,7 @@ export interface ProfileReportItem {
   totalReviews: number;
   beforeTodayReviews: number;
   todayNewReviews: number;
+  deletedReviews?: number;
   difference: number;
   averageRating: number;
   beforeTodayRating?: number;
@@ -158,6 +159,8 @@ export interface ProfileReportItem {
   assignedStaff?: string[];
   assignedStaffBracket?: string;
   assignedStaffPhone?: string;
+  rangeTarget?: number;
+  rangeDelivered?: number;
 }
 
 export interface MultiProfileReportData {
@@ -165,7 +168,12 @@ export interface MultiProfileReportData {
   hasReport?: boolean;
   isToday?: boolean;
   isHistorical?: boolean;
+  isCustomRange?: boolean;
+  fromDate?: string;
+  toDate?: string;
+  rangeDays?: number;
   reportDate?: string;
+  message?: string | null;
   cached?: boolean;
   userEmail?: string;
   generatedAt: string;
@@ -176,6 +184,7 @@ export interface MultiProfileReportData {
     totalReviews: number;
     totalTodayNew: number;
     totalPending: number;
+    totalDeletedReviews?: number;
     averageRating: number;
   };
 }

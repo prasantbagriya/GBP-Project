@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Share2, 
   Copy, 
@@ -25,7 +25,9 @@ import {
   Minus,
   ArrowUpDown,
   Target,
-  BarChart3
+  BarChart3,
+  Calendar,
+  Trash2
 } from 'lucide-react';
 import { ProfileReportItem, MultiProfileReportData, PanelUser } from '../types';
 import { DailyReviewTargetModal } from './DailyReviewTargetModal';
@@ -120,7 +122,12 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [showAddPhone, setShowAddPhone] = useState(false);
   const [showTargetModal, setShowTargetModal] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [selectedDateMode, setSelectedDateMode] = useState<'today' | 'yesterday'>('today');
+  const todayBusinessStr = useMemo(() => formatLocalDate(getBusinessShiftedDate()), []);
+  const [selectedDateMode, setSelectedDateMode] = useState<'today' | 'yesterday' | 'date' | 'range'>('today');
+  const [customSingleDate, setCustomSingleDate] = useState<string>(() => getBusinessIstCalendarInfo(-1).dateStr);
+  const [customFromDate, setCustomFromDate] = useState<string>(() => getBusinessIstCalendarInfo(-6).dateStr);
+  const [customToDate, setCustomToDate] = useState<string>(() => getBusinessIstCalendarInfo(0).dateStr);
+  const reportReqIdRef = useRef(0);
 
   // Custom formatting options
   const [includeComparison, setIncludeComparison] = useState(true);
@@ -130,6 +137,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [includeSummaryFooter, setIncludeSummaryFooter] = useState(true);
   const [showNetDifference, setShowNetDifference] = useState(false);
   const [includePhone, setIncludePhone] = useState(true);
+  const [includeDeleted, setIncludeDeleted] = useState(true);
   const [boldProfileNames, setBoldProfileNames] = useState(true);
   const [reportPresetMode, setReportPresetMode] = useState<'growth' | 'morning' | 'evening' | 'shortfall'>('growth');
   const [includeDailyTargets, setIncludeDailyTargets] = useState(false);
@@ -158,10 +166,10 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   }>>({});
 
   const effectiveCal = useMemo(() => {
-    if (selectedDateMode === 'yesterday' || reportData?.isHistorical) {
+    if (selectedDateMode === 'yesterday' || selectedDateMode === 'date' || selectedDateMode === 'range' || reportData?.isHistorical) {
       return reportData?.reportDate
         ? getBusinessIstCalendarInfo(0, reportData.reportDate)
-        : getBusinessIstCalendarInfo(-1);
+        : getBusinessIstCalendarInfo(selectedDateMode === 'yesterday' ? -1 : 0);
     }
     return getBusinessIstCalendarInfo(0);
   }, [selectedDateMode, reportData?.isHistorical, reportData?.reportDate, istTick]);
@@ -329,20 +337,82 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     });
   };
 
-  const fetchReportData = async (forceRefresh: boolean = false, dateMode: 'today' | 'yesterday' = selectedDateMode) => {
+  const formatShortDisplayDate = (dateStr?: string): string => {
+    if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return '';
+    return new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-US', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  };
+
+  const getDeletedCount = (p: ProfileReportItem): number => {
+    if (typeof p.deletedReviews === 'number' && Number.isFinite(p.deletedReviews)) {
+      return Math.max(0, p.deletedReviews);
+    }
+    const before = Number(p.beforeTodayReviews || 0);
+    const total = Number(p.totalReviews || 0);
+    const newCount = Math.max(0, Number(p.todayNewReviews || 0));
+    const diff = total - before;
+    if (before > 0) {
+      if (diff < 0) return Math.abs(diff) + newCount;
+      if (newCount > diff) return newCount - diff;
+    }
+    return 0;
+  };
+
+  const getProfileTargetStats = (p: ProfileReportItem): { target: number; delivered: number; shortfall: number } => {
+    const conf = resolveTargetConfig(targetsMap, p);
+    const isRange = selectedDateMode === 'range' || Boolean(reportData?.isCustomRange);
+    if (isRange) {
+      const rangeTarget = Number(p.rangeTarget ?? ((conf?.dailyTargets?.[todayDayIdx] ?? 5) * Math.max(1, Number(reportData?.rangeDays || 1))));
+      const rangeDelivered = Number(p.rangeDelivered ?? Math.max(0, Number(p.todayNewReviews || 0)));
+      return {
+        target: rangeTarget,
+        delivered: rangeDelivered,
+        shortfall: Math.max(0, rangeTarget - rangeDelivered),
+      };
+    }
+    const effectiveNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
+    const target = conf?.dailyTargets?.[todayDayIdx] ?? 5;
+    const delivered = Math.max(conf?.verifiedReviews?.[todayDayIdx] ?? 0, effectiveNew);
+    return {
+      target,
+      delivered,
+      shortfall: Math.max(0, target - delivered),
+    };
+  };
+
+  const fetchReportData = async (
+    forceRefresh: boolean = false,
+    dateMode: 'today' | 'yesterday' | 'date' | 'range' = selectedDateMode,
+    singleDate: string = customSingleDate,
+    fromDate: string = customFromDate,
+    toDate: string = customToDate
+  ) => {
+    const reqId = ++reportReqIdRef.current;
     setLoading(true);
     setErrorMessage(null);
     try {
       const queryParams = new URLSearchParams();
       if (dateMode === 'yesterday') {
         queryParams.set('date', 'yesterday');
+      } else if (dateMode === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(singleDate)) {
+        queryParams.set('date', singleDate);
+      } else if (dateMode === 'range' && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) && /^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+        const orderedFrom = fromDate <= toDate ? fromDate : toDate;
+        const orderedTo = fromDate <= toDate ? toDate : fromDate;
+        queryParams.set('from', orderedFrom);
+        queryParams.set('to', orderedTo);
       } else if (forceRefresh) {
         queryParams.set('refresh', 'true');
       }
       const qs = queryParams.toString();
-      const res = await fetch(`/api/gbp/multi-profile-report${qs ? `?${qs}` : ''}`);
+      const res = await fetch(`/api/gbp/multi-profile-report${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+      if (reqId !== reportReqIdRef.current) return;
       if (res.ok) {
         const data: MultiProfileReportData = await res.json();
+        if (reqId !== reportReqIdRef.current) return;
         if (data.locations) {
           registerProfileStaffMetadata(data.locations);
           // Strict Profile Isolation: Non-admin members ONLY see their assigned profile
@@ -373,11 +443,39 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         setErrorMessage(msg);
       }
     } catch (e: any) {
+      if (reqId !== reportReqIdRef.current) return;
       console.error('Failed to fetch multi-profile report:', e);
       setErrorMessage(e?.message || 'Network error while fetching Google Business profiles');
     } finally {
-      setLoading(false);
+      if (reqId === reportReqIdRef.current) {
+        setLoading(false);
+      }
     }
+  };
+
+  const applyRangePreset = (preset: '7d' | '14d' | 'this_month' | 'last_month') => {
+    const endCal = getBusinessIstCalendarInfo(0);
+    const [ey, em, ed] = endCal.dateStr.split('-').map(Number);
+    let fromStr = endCal.dateStr;
+    let toStr = endCal.dateStr;
+
+    if (preset === '7d') {
+      fromStr = getBusinessIstCalendarInfo(-6).dateStr;
+    } else if (preset === '14d') {
+      fromStr = getBusinessIstCalendarInfo(-13).dateStr;
+    } else if (preset === 'this_month') {
+      fromStr = `${ey}-${String(em).padStart(2, '0')}-01`;
+    } else if (preset === 'last_month') {
+      const prevEnd = new Date(ey, em - 1, 0);
+      const prevStart = new Date(ey, em - 2, 1);
+      fromStr = formatLocalDate(prevStart);
+      toStr = formatLocalDate(prevEnd);
+    }
+
+    setCustomFromDate(fromStr);
+    setCustomToDate(toStr);
+    setSelectedDateMode('range');
+    fetchReportData(false, 'range', customSingleDate, fromStr, toStr);
   };
 
   // Sorted locations for UI list display
@@ -434,8 +532,13 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
 
   // Aggregate stats for selected profiles
   const selectedStats = useMemo(() => {
+    const isRange = selectedDateMode === 'range' || Boolean(reportData?.isCustomRange);
     const totalReviews = activeProfiles.reduce((acc, p) => acc + (p.totalReviews || 0), 0);
-    const todayNew = activeProfiles.reduce((acc, p) => acc + Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0)), 0);
+    const todayNew = activeProfiles.reduce(
+      (acc, p) => acc + (isRange ? Math.max(0, p.todayNewReviews || 0) : Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0))),
+      0
+    );
+    const totalDeleted = activeProfiles.reduce((acc, p) => acc + getDeletedCount(p), 0);
     const totalPending = activeProfiles.reduce((acc, p) => acc + (p.pendingCount || 0), 0);
     const totalDiff = activeProfiles.reduce((acc, p) => acc + (p.difference || 0), 0);
     const avgRating = activeProfiles.length > 0 
@@ -446,34 +549,47 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       profilesCount: activeProfiles.length,
       totalReviews,
       todayNew,
+      totalDeleted,
       totalPending,
       totalDiff,
       avgRating
     };
-  }, [activeProfiles]);
+  }, [activeProfiles, selectedDateMode, reportData?.isCustomRange]);
 
   // Generate WhatsApp formatted message text
   const generatedMessage = useMemo(() => {
     const now = new Date();
-    const isYesterdayMode = selectedDateMode === 'yesterday' || Boolean(reportData?.isHistorical);
+    const isRangeMode = selectedDateMode === 'range' || Boolean(reportData?.isCustomRange);
+    const isHistoricalSingle = !isRangeMode && (selectedDateMode === 'yesterday' || selectedDateMode === 'date' || Boolean(reportData?.isHistorical));
     // 5:00 AM daily cutoff: shift current time by 5 hours so report date rolls over at 5:00 AM IST
     const businessDate = getBusinessShiftedDate(now);
-    const dateFormatted = isYesterdayMode && reportData?.reportDate
-      ? new Date(reportData.reportDate + 'T00:00:00').toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' })
-      : businessDate.toLocaleDateString('en-US', {
-          day: 'numeric',
-          month: 'long',
-          year: 'numeric',
-          timeZone: BUSINESS_TIMEZONE
-        });
+    const singleDateValue = reportData?.reportDate || (selectedDateMode === 'date' ? customSingleDate : '');
+    const rangeFromStr = reportData?.fromDate || customFromDate;
+    const rangeToStr = reportData?.toDate || customToDate;
+    const rangeDaysCount = Number(reportData?.rangeDays || 0);
+
+    const dateFormatted = isRangeMode
+      ? `${formatShortDisplayDate(rangeFromStr)} – ${formatShortDisplayDate(rangeToStr)}${rangeDaysCount > 0 ? ` (${rangeDaysCount} Days)` : ''}`
+      : isHistoricalSingle && singleDateValue
+        ? new Date(singleDateValue + 'T00:00:00').toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' })
+        : businessDate.toLocaleDateString('en-US', {
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+            timeZone: BUSINESS_TIMEZONE
+          });
     const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: BUSINESS_TIMEZONE });
+    const periodLabel = isRangeMode ? 'Period' : 'Date';
+    const newReviewsLabel = isRangeMode ? 'New Reviews (Period)' : 'New Reviews Today';
+    const beforeLabel = isRangeMode ? 'Start' : isHistoricalSingle ? 'Opening' : 'Yesterday';
+    const afterLabel = isRangeMode ? 'End' : isHistoricalSingle ? 'Closing' : 'Today';
 
     let lines: string[] = [];
 
     if (reportPresetMode === 'morning') {
-      const totalTarget = activeProfiles.reduce((sum, p) => sum + (resolveTargetConfig(targetsMap, p)?.dailyTargets?.[todayDayIdx] ?? 5), 0);
-      lines.push('*Daily Google Business Profile Report — Morning Targets*');
-      lines.push(`Date: ${dateFormatted} | Time: ${timeFormatted}`);
+      const totalTarget = activeProfiles.reduce((sum, p) => sum + getProfileTargetStats(p).target, 0);
+      lines.push(isRangeMode ? '*Google Business Profile Report — Custom Range Targets*' : '*Daily Google Business Profile Report — Morning Targets*');
+      lines.push(`${periodLabel}: ${dateFormatted} | Time: ${timeFormatted}`);
       lines.push(`🎯 Total Target: ${totalTarget} Reviews`);
       lines.push('------------------------------------');
       lines.push('');
@@ -485,7 +601,8 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       activeProfiles.forEach((p, idx) => {
         const staffBracket = getReportStaffBracket(p);
         const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
-        const targetForDay = resolveTargetConfig(targetsMap, p)?.dailyTargets?.[todayDayIdx] ?? 5;
+        const { target: targetForDay } = getProfileTargetStats(p);
+        const deletedCount = getDeletedCount(p);
 
         lines.push(`📍 ${idx + 1}. ${profileTitle}${staffBracket ? ` ${staffBracket}` : ''}`);
         if (includePhone) {
@@ -495,6 +612,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           }
         }
         lines.push(`🎯 Target: ${targetForDay} Reviews`);
+        if (includeDeleted) {
+          lines.push(`🗑️ Deleted Reviews: ${deletedCount}`);
+        }
         if (includeRatings) {
           const rDiff = Number(p.ratingDifference ?? 0);
           if (includeRatingChanges && Math.abs(rDiff) >= 0.05 && p.beforeTodayRating) {
@@ -513,38 +633,39 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         lines.push('*Overall Summary:*');
         lines.push(`Total Profiles: ${selectedStats.profilesCount}`);
         lines.push(`Total Target: ${totalTarget} Reviews`);
+        if (includeDeleted) {
+          lines.push(`Total Deleted Reviews: ${selectedStats.totalDeleted}`);
+        }
         lines.push('');
       }
     } else if (reportPresetMode === 'shortfall') {
       const pendingItems = activeProfiles
         .map((p) => {
-          const conf = resolveTargetConfig(targetsMap, p);
-          const targetForDay = conf?.dailyTargets?.[todayDayIdx] ?? 5;
-          const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
-          const delivered = Math.max(conf?.verifiedReviews?.[todayDayIdx] ?? 0, effectiveTodayNew);
-          const shortfall = Math.max(0, targetForDay - delivered);
-          return { p, targetForDay, delivered, shortfall };
+          const { target: targetForDay, delivered, shortfall } = getProfileTargetStats(p);
+          return { p, targetForDay, delivered, shortfall, deletedCount: getDeletedCount(p) };
         })
         .filter((item) => item.shortfall > 0);
 
-      lines.push('*Daily GBP Review Shortfall / Pending Report*');
-      lines.push(`Date: ${dateFormatted} | Time: ${timeFormatted}`);
+      lines.push(isRangeMode ? '*GBP Custom Range Review Shortfall / Pending Report*' : '*Daily GBP Review Shortfall / Pending Report*');
+      lines.push(`${periodLabel}: ${dateFormatted} | Time: ${timeFormatted}`);
       lines.push('------------------------------------');
       lines.push('');
 
       if (activeProfiles.length === 0) {
         lines.push('_(No profiles selected)_');
       } else if (pendingItems.length === 0) {
-        lines.push(`🎉 All ${activeProfiles.length} profiles have completed today's daily review target!`);
+        lines.push(`🎉 All ${activeProfiles.length} profiles have completed ${isRangeMode ? 'the selected period' : "today's"} review target!`);
       } else {
         let totalTarget = 0;
         let totalDelivered = 0;
         let totalShortfall = 0;
+        let totalPendingDeleted = 0;
 
         pendingItems.forEach((item, idx) => {
           totalTarget += item.targetForDay;
           totalDelivered += item.delivered;
           totalShortfall += item.shortfall;
+          totalPendingDeleted += item.deletedCount;
 
           const staffBracket = getReportStaffBracket(item.p);
           const profileTitle = boldProfileNames ? `*${item.p.title}*` : item.p.title;
@@ -556,9 +677,12 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
               lines.push(`📞 Phone: ${staffPhone}`);
             }
           }
-          lines.push(`🎯 Daily Target: ${item.targetForDay} Reviews`);
+          lines.push(`🎯 ${isRangeMode ? 'Range Target' : 'Daily Target'}: ${item.targetForDay} Reviews`);
           lines.push(`✅ Delivered: ${item.delivered} Reviews`);
           lines.push(`⚠️ Pending / Shortfall: ${item.shortfall} Reviews`);
+          if (includeDeleted) {
+            lines.push(`🗑️ Deleted Reviews: ${item.deletedCount}`);
+          }
           lines.push('');
         });
 
@@ -568,13 +692,16 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           lines.push(`Pending Profiles: ${pendingItems.length} / ${activeProfiles.length}`);
           lines.push(`Total Target: ${totalTarget} Reviews | Delivered: ${totalDelivered} Reviews`);
           lines.push(`Total Remaining / Shortfall: ${totalShortfall} Reviews`);
+          if (includeDeleted) {
+            lines.push(`Total Deleted Reviews: ${totalPendingDeleted}`);
+          }
           lines.push('');
         }
       }
     } else {
       // 'growth' (default) or 'evening'
-      lines.push('*Daily Google Business Profile Report*');
-      lines.push(`Date: ${dateFormatted} | Time: ${timeFormatted}`);
+      lines.push(isRangeMode ? '*Google Business Profile Custom Range Report*' : '*Daily Google Business Profile Report*');
+      lines.push(`${periodLabel}: ${dateFormatted} | Time: ${timeFormatted}`);
       lines.push('------------------------------------');
       lines.push('');
 
@@ -588,11 +715,11 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       activeProfiles.forEach((p, idx) => {
         const staffBracket = getReportStaffBracket(p);
         const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
-        const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
-        const conf = resolveTargetConfig(targetsMap, p);
-        const targetForDay = conf?.dailyTargets?.[todayDayIdx] ?? 5;
-        const delivered = Math.max(conf?.verifiedReviews?.[todayDayIdx] ?? 0, effectiveTodayNew);
-        const shortfall = Math.max(0, targetForDay - delivered);
+        const effectiveNew = isRangeMode
+          ? Math.max(0, p.todayNewReviews || 0)
+          : Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
+        const deletedCount = getDeletedCount(p);
+        const { target: targetForDay, delivered, shortfall } = getProfileTargetStats(p);
         combinedTarget += targetForDay;
         combinedDelivered += delivered;
 
@@ -609,7 +736,11 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           lines.push(`🎯 Target: ${targetForDay} | Delivered: ${delivered} | ${statusText}`);
         }
 
-        lines.push(`New Reviews Today: ${effectiveTodayNew}`);
+        lines.push(`${newReviewsLabel}: ${effectiveNew}`);
+
+        if (includeDeleted) {
+          lines.push(`🗑️ Deleted Reviews: ${deletedCount}`);
+        }
 
         if (includeRatings) {
           const rDiff = Number(p.ratingDifference ?? 0);
@@ -625,7 +756,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           const diffText = showNetDifference && p.difference !== 0
             ? ` (${p.difference > 0 ? `+${p.difference}` : p.difference})`
             : '';
-          lines.push(`Yesterday: ${p.beforeTodayReviews} ➔  Today: ${p.totalReviews}${diffText}`);
+          lines.push(`${beforeLabel}: ${p.beforeTodayReviews} ➔  ${afterLabel}: ${p.totalReviews}${diffText}`);
         }
 
         if (includePending && p.pendingCount !== undefined && p.pendingCount > 0) {
@@ -647,7 +778,10 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           const pct = combinedTarget > 0 ? Math.round((combinedDelivered / combinedTarget) * 100) : 0;
           lines.push(`🎯 Target Reviews: ${combinedTarget} | Delivered: ${combinedDelivered} (${pct}% Target Met)`);
         }
-        lines.push(`New Reviews Today: +${selectedStats.todayNew}`);
+        lines.push(`${newReviewsLabel}: +${selectedStats.todayNew}`);
+        if (includeDeleted) {
+          lines.push(`Total Deleted Reviews: ${selectedStats.totalDeleted}`);
+        }
         lines.push(`Combined Total Reviews: ${selectedStats.totalReviews}`);
         lines.push(`Average Rating: ${selectedStats.avgRating}`);
         if (includePending && selectedStats.totalPending > 0) {
@@ -661,7 +795,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           (ev) => ev.changeType === 'rating_drop' && activeProfiles.some((p) => p.title === ev.title || p.name === ev.locationName)
         );
         if (dropEventsToday.length > 0) {
-          lines.push('*Rating Drop Log (Recent):*');
+          lines.push(isRangeMode ? '*Rating Drop Log (Selected Range):*' : '*Rating Drop Log (Recent):*');
           dropEventsToday.slice(0, 8).forEach((ev, idx) => {
             lines.push(`${idx + 1}. ${ev.changedAtDisplay || ev.date} — ${ev.title}: ${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★ (${fmtDelta(ev.ratingDelta)}★)`);
           });
@@ -686,6 +820,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     includeSummaryFooter,
     showNetDifference,
     includePhone,
+    includeDeleted,
     boldProfileNames,
     reportPresetMode,
     includeDailyTargets,
@@ -694,6 +829,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     selectedStats,
     customNote,
     selectedDateMode,
+    customSingleDate,
+    customFromDate,
+    customToDate,
     targetsMap,
     teamMembers
   ]);
@@ -756,7 +894,13 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `GBP_Daily_Report_${formatLocalDate(new Date())}.txt`;
+    if (selectedDateMode === 'range') {
+      link.download = `GBP_Range_Report_${reportData?.fromDate || customFromDate}_to_${reportData?.toDate || customToDate}.txt`;
+    } else if (selectedDateMode === 'date' || selectedDateMode === 'yesterday') {
+      link.download = `GBP_Report_${reportData?.reportDate || customSingleDate}.txt`;
+    } else {
+      link.download = `GBP_Daily_Report_${formatLocalDate(new Date())}.txt`;
+    }
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -764,6 +908,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   };
 
   const handleSaveBaseline = async (locName: string) => {
+    if (selectedDateMode === 'range') return;
     setSavingBaseline(true);
     try {
       const res = await fetch('/api/gbp/multi-profile-snapshot', {
@@ -772,12 +917,12 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         body: JSON.stringify({
           locationName: locName,
           beforeTodayReviews: baselineInput,
-          date: selectedDateMode
+          date: selectedDateMode === 'date' ? customSingleDate : selectedDateMode
         })
       });
       if (res.ok) {
         setEditingBaselineId(null);
-        await fetchReportData(false, selectedDateMode);
+        await fetchReportData(false, selectedDateMode, customSingleDate, customFromDate, customToDate);
       }
     } catch (e) {
       alert('Failed to save baseline');
@@ -827,15 +972,15 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
-          {/* Day Selector: Today vs Yesterday */}
-          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 shrink-0">
+          {/* Date Selector: Today | Yesterday | Single Date | Custom Range */}
+          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200 shrink-0 flex-wrap">
             <button
               type="button"
               onClick={() => {
                 setSelectedDateMode('today');
                 fetchReportData(false, 'today');
               }}
-              className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+              className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                 selectedDateMode === 'today'
                   ? 'bg-white text-indigo-700 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -849,7 +994,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 setSelectedDateMode('yesterday');
                 fetchReportData(false, 'yesterday');
               }}
-              className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+              className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                 selectedDateMode === 'yesterday'
                   ? 'bg-white text-indigo-700 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -857,6 +1002,38 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
               title="View and export yesterday's (last day's) saved report"
             >
               Yesterday
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDateMode('date');
+                fetchReportData(false, 'date', customSingleDate);
+              }}
+              className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer flex items-center gap-1 ${
+                selectedDateMode === 'date'
+                  ? 'bg-white text-indigo-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="Pick any previous date to generate the same WhatsApp report"
+            >
+              <Calendar className="w-3 h-3 shrink-0" />
+              <span>By Date</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDateMode('range');
+                fetchReportData(false, 'range', customSingleDate, customFromDate, customToDate);
+              }}
+              className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer flex items-center gap-1 ${
+                selectedDateMode === 'range'
+                  ? 'bg-white text-indigo-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="Select any From–To custom date range for the same WhatsApp report format"
+            >
+              <Calendar className="w-3 h-3 shrink-0" />
+              <span>Custom Range</span>
             </button>
           </div>
 
@@ -903,14 +1080,97 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         </div>
       </div>
 
-      {/* Yesterday Archive Indicator Banner */}
-      {selectedDateMode === 'yesterday' && (
-        <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 shadow-2xs">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              <strong>Showing Yesterday's Saved Report:</strong> Review counts and WhatsApp preview below reflect yesterday's closing records.
-            </span>
+      {/* Yesterday / Single Date / Custom Range Controls Banner */}
+      {(selectedDateMode === 'yesterday' || selectedDateMode === 'date' || selectedDateMode === 'range') && (
+        <div className="p-3.5 bg-amber-50/90 border border-amber-200 rounded-xl flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs text-amber-900 shadow-2xs">
+          <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+            <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
+            {selectedDateMode === 'yesterday' && (
+              <span>
+                <strong>Yesterday&apos;s Saved Report:</strong> Showing closing records for {formatShortDisplayDate(reportData?.reportDate) || 'yesterday'}.
+              </span>
+            )}
+            {selectedDateMode === 'date' && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-amber-950">Pick Previous Date:</span>
+                <input
+                  type="date"
+                  value={customSingleDate}
+                  max={todayBusinessStr}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomSingleDate(val);
+                    if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                      fetchReportData(false, 'date', val);
+                    }
+                  }}
+                  className="px-2.5 py-1 bg-white border border-amber-300 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => fetchReportData(false, 'date', customSingleDate)}
+                  disabled={loading}
+                  className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Load Date
+                </button>
+              </div>
+            )}
+            {selectedDateMode === 'range' && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-amber-950">Custom Range:</span>
+                <label className="inline-flex items-center gap-1 text-[11px] font-semibold">
+                  <span>From</span>
+                  <input
+                    type="date"
+                    value={customFromDate}
+                    max={todayBusinessStr}
+                    onChange={(e) => setCustomFromDate(e.target.value)}
+                    className="px-2 py-1 bg-white border border-amber-300 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] font-semibold">
+                  <span>To</span>
+                  <input
+                    type="date"
+                    value={customToDate}
+                    max={todayBusinessStr}
+                    onChange={(e) => setCustomToDate(e.target.value)}
+                    className="px-2 py-1 bg-white border border-amber-300 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => fetchReportData(false, 'range', customSingleDate, customFromDate, customToDate)}
+                  disabled={loading}
+                  className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  {loading ? 'Loading...' : 'Generate Report'}
+                </button>
+                <div className="flex items-center gap-1 flex-wrap">
+                  {[
+                    { key: '7d' as const, label: '7D' },
+                    { key: '14d' as const, label: '14D' },
+                    { key: 'this_month' as const, label: 'This Month' },
+                    { key: 'last_month' as const, label: 'Last Month' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      onClick={() => applyRangePreset(preset.key)}
+                      className="px-2 py-1 bg-white hover:bg-amber-100/70 border border-amber-300 text-amber-900 rounded-md text-[11px] font-semibold cursor-pointer transition-colors"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                {reportData?.isCustomRange && reportData.fromDate && reportData.toDate && (
+                  <span className="text-[11px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
+                    {formatShortDisplayDate(reportData.fromDate)} – {formatShortDisplayDate(reportData.toDate)} ({reportData.rangeDays || 1}d)
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -918,15 +1178,15 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
               setSelectedDateMode('today');
               fetchReportData(false, 'today');
             }}
-            className="px-3.5 py-1.5 bg-white hover:bg-amber-100/60 border border-amber-300 text-amber-800 text-xs font-semibold rounded-lg shrink-0 cursor-pointer transition-colors"
+            className="px-3.5 py-1.5 bg-white hover:bg-amber-100/60 border border-amber-300 text-amber-800 text-xs font-semibold rounded-lg shrink-0 cursor-pointer transition-colors self-start lg:self-auto"
           >
             Switch to Today
           </button>
         </div>
       )}
 
-      {/* 5 Aggregate Stats Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-4 w-full">
+      {/* Aggregate Stats Cards (5 default, or 6 when Deleted / Dropped Reviews is enabled) */}
+      <div className={`grid grid-cols-2 sm:grid-cols-3 ${includeDeleted ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2.5 sm:gap-4 w-full`}>
         <div className="card p-4">
           <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider mb-1">
             Selected Profiles
@@ -964,7 +1224,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
 
         <div className="card p-4">
           <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider mb-1">
-            Today's New Reviews
+            {selectedDateMode === 'range' ? 'Period New Reviews' : selectedDateMode === 'today' ? "Today's New Reviews" : 'New Reviews'}
           </div>
           <div className="text-2xl font-bold text-emerald-600 flex items-center gap-1">
             +{selectedStats.todayNew}
@@ -975,7 +1235,22 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           </div>
         </div>
 
-        <div className="card p-4 col-span-2 sm:col-span-1">
+        {includeDeleted && (
+          <div className="card p-4 border-rose-200/80 bg-rose-50/30">
+            <div className="text-[10px] text-rose-700 uppercase font-bold tracking-wider mb-1">
+              Deleted / Dropped
+            </div>
+            <div className="text-2xl font-bold text-rose-600 flex items-center gap-1">
+              {selectedStats.totalDeleted}
+              <Trash2 className="w-4 h-4 text-rose-500" />
+            </div>
+            <div className="text-[11px] text-rose-700/80 mt-1 font-medium">
+              {selectedDateMode === 'range' ? 'Summed across range' : 'Removed / dropped'}
+            </div>
+          </div>
+        )}
+
+        <div className={`card p-4 ${includeDeleted ? '' : 'col-span-2 sm:col-span-1'}`}>
           <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider mb-1">
             Pending Replies
           </div>
@@ -1074,7 +1349,24 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <p className="text-xs font-medium">Checking all Google Business profiles from scratch...</p>
               </div>
             ) : (!reportData?.locations || reportData.locations.length === 0) ? (
-              reportData?.hasReport === false || !reportData?.generatedAt ? (
+              selectedDateMode !== 'today' ? (
+                <div className="p-8 text-center text-slate-500 space-y-3">
+                  <Calendar className="w-8 h-8 text-amber-500 mx-auto" />
+                  <p className="text-xs font-bold text-slate-800">
+                    {reportData?.message || 'No saved reports found for the selected date/range.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDateMode('today');
+                      fetchReportData(false, 'today');
+                    }}
+                    className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                  >
+                    Back to Today&apos;s Report
+                  </button>
+                </div>
+              ) : reportData?.hasReport === false || !reportData?.generatedAt ? (
                 <div className="p-10 text-center space-y-3">
                   <div className="w-12 h-12 bg-indigo-50 text-indigo-700 rounded-full flex items-center justify-center mx-auto border border-indigo-200">
                     <Sparkles className="w-6 h-6 text-indigo-600" />
@@ -1164,14 +1456,14 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                               </p>
                             )}
 
-                            {/* Today vs Before Comparison Pill */}
+                            {/* Before vs After Comparison Pill */}
                             <div className="mt-2 flex items-center gap-1.5 sm:gap-2 flex-wrap text-xs">
                               <div className="p-1.5 px-2 bg-slate-100 rounded-lg text-slate-700 font-medium flex items-center gap-1.5 flex-wrap">
                                 <span className="text-slate-400 text-[10px] uppercase font-bold">
-                                  Before:
+                                  {selectedDateMode === 'range' ? 'Start:' : selectedDateMode === 'today' ? 'Before:' : 'Opening:'}
                                 </span>
                                 
-                                {isEditing ? (
+                                {isEditing && selectedDateMode !== 'range' ? (
                                   <div className="flex items-center gap-1">
                                     <input
                                       type="number"
@@ -1196,11 +1488,12 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                 ) : (
                                   <span 
                                     onClick={() => {
+                                      if (selectedDateMode === 'range') return;
                                       setEditingBaselineId(loc.id);
                                       setBaselineInput(loc.beforeTodayReviews);
                                     }}
-                                    className="font-bold text-slate-700 cursor-pointer hover:underline"
-                                    title="Click to edit opening baseline"
+                                    className={`font-bold text-slate-700 ${selectedDateMode !== 'range' ? 'cursor-pointer hover:underline' : ''}`}
+                                    title={selectedDateMode === 'range' ? 'Opening reviews on first day of selected range' : 'Click to edit opening baseline'}
                                   >
                                     {loc.beforeTodayReviews}
                                   </span>
@@ -1208,7 +1501,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
 
                                 <span className="text-slate-300">➔</span>
                                 <span className="text-slate-400 text-[10px] uppercase font-bold">
-                                  Today:
+                                  {selectedDateMode === 'range' ? 'End:' : selectedDateMode === 'today' ? 'Today:' : 'Closing:'}
                                 </span>
                                 <strong className="text-indigo-700 font-bold">{loc.totalReviews}</strong>
                               </div>
@@ -1229,12 +1522,36 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                 </span>
                               )}
 
-                              {Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0)) > 0 && (
+                              {(selectedDateMode === 'range'
+                                ? Math.max(0, loc.todayNewReviews || 0)
+                                : Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0))) > 0 && (
                                 <span className="p-1 px-2 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0">
                                   <MessageSquare className="w-3 h-3 text-indigo-600" />
-                                  <span>+{Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0))} today</span>
+                                  <span>
+                                    +{selectedDateMode === 'range'
+                                      ? Math.max(0, loc.todayNewReviews || 0)
+                                      : Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0))} {selectedDateMode === 'range' ? 'in range' : 'today'}
+                                  </span>
                                 </span>
                               )}
+
+                              {(() => {
+                                const delCnt = getDeletedCount(loc);
+                                if (!includeDeleted && delCnt <= 0) return null;
+                                return (
+                                  <span
+                                    className={`p-1 px-2 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 border ${
+                                      delCnt > 0
+                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                        : 'bg-slate-50 text-slate-500 border-slate-200'
+                                    }`}
+                                    title="Reviews deleted or dropped in this period"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>{delCnt > 0 ? `-${delCnt} deleted` : '0 deleted'}</span>
+                                  </span>
+                                );
+                              })()}
 
                               {Number(loc.ratingDifference ?? 0) <= -0.05 && (
                                 <span
@@ -1279,11 +1596,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                               )}
 
                               {(() => {
-                                const conf = resolveTargetConfig(targetsMap, loc);
-                                const dayTarget = conf?.dailyTargets?.[todayDayIdx] ?? 5;
-                                const effectiveToday = Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0));
-                                const delivered = Math.max(conf?.verifiedReviews?.[todayDayIdx] ?? 0, effectiveToday);
-                                const shortfall = Math.max(0, dayTarget - delivered);
+                                const { target: dayTarget, shortfall } = getProfileTargetStats(loc);
                                 return (
                                   <button
                                     type="button"
@@ -1291,7 +1604,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                                     className="inline-flex items-center gap-1.5 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-lg px-2 py-0.5 text-[11px] cursor-pointer transition-colors"
                                     title="Target is locked to All Profiles Review Targets & Delivery. Click to edit there."
                                   >
-                                    <span className="text-slate-500 font-semibold">Target:</span>
+                                    <span className="text-slate-500 font-semibold">{selectedDateMode === 'range' ? 'Range Target:' : 'Target:'}</span>
                                     <span className="font-bold text-indigo-700">{dayTarget}</span>
                                     <span className={`font-bold ${shortfall > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
                                       {shortfall > 0 ? `· ${shortfall} Short` : '· Met ✓'}
@@ -1329,7 +1642,9 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
               <div>
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <TrendingDown className="w-4 h-4 text-rose-600" />
-                  <span>Rating Drops &amp; Change Log (Last 30 Days)</span>
+                  <span>
+                    Rating Drops &amp; Change Log ({selectedDateMode === 'range' ? 'Selected Range' : 'Last 30 Days'})
+                  </span>
                 </h4>
                 <p className="text-[11px] text-slate-500">
                   Tracks exact date &amp; time when a profile&apos;s rating dropped or review counts changed.
@@ -1567,6 +1882,19 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 </span>
               </label>
 
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeDeleted}
+                  onChange={(e) => setIncludeDeleted(e.target.checked)}
+                  className="rounded text-rose-600 focus:ring-rose-500"
+                />
+                <span className="font-semibold text-rose-700 flex items-center gap-1">
+                  <Trash2 className="w-3 h-3 text-rose-600" />
+                  Include Deleted / Dropped Reviews
+                </span>
+              </label>
+
               <label className="flex items-center gap-2 text-slate-700 cursor-pointer sm:col-span-2">
                 <input
                   type="checkbox"
@@ -1778,9 +2106,17 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                   G
                 </div>
                 <div className="min-w-0">
-                  <h4 className="font-bold text-xs leading-tight truncate">GBP Daily Growth Report</h4>
+                  <h4 className="font-bold text-xs leading-tight truncate">
+                    {selectedDateMode === 'range' ? 'GBP Custom Range Report' : 'GBP Daily Growth Report'}
+                  </h4>
                   <p className="text-[10px] text-emerald-100 truncate max-w-[170px] sm:max-w-none">
-                    Google Business Profile
+                    {selectedDateMode === 'range' && (reportData?.fromDate || customFromDate)
+                      ? `${formatShortDisplayDate(reportData?.fromDate || customFromDate)} – ${formatShortDisplayDate(reportData?.toDate || customToDate)}`
+                      : selectedDateMode === 'date'
+                        ? formatShortDisplayDate(reportData?.reportDate || customSingleDate)
+                        : selectedDateMode === 'yesterday'
+                          ? `Yesterday · ${formatShortDisplayDate(reportData?.reportDate)}`
+                          : 'Google Business Profile'}
                   </p>
                 </div>
               </div>

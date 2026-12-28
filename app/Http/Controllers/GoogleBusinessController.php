@@ -1423,6 +1423,22 @@ class GoogleBusinessController extends Controller
                 ? Carbon::parse($latestAnyLog->changed_at)->timezone($tz)->toIso8601String()
                 : null;
             $loc['lastChange'] = $latestAnyLog ? self::serializeProfileChangeLog($latestAnyLog) : null;
+
+            if (! array_key_exists('deletedReviews', $loc)) {
+                $beforeVal = (int) ($loc['beforeTodayReviews'] ?? 0);
+                $totalVal = (int) ($loc['totalReviews'] ?? 0);
+                $newVal = max(0, (int) ($loc['todayNewReviews'] ?? 0));
+                $diffVal = $totalVal - $beforeVal;
+                $deletedVal = 0;
+                if ($beforeVal > 0) {
+                    if ($diffVal < 0) {
+                        $deletedVal = abs($diffVal) + $newVal;
+                    } elseif ($newVal > $diffVal) {
+                        $deletedVal = $newVal - $diffVal;
+                    }
+                }
+                $loc['deletedReviews'] = $deletedVal;
+            }
         }
         unset($loc);
 
@@ -2313,6 +2329,7 @@ class GoogleBusinessController extends Controller
         $totalReviews = array_sum(array_column($filteredLocations, 'totalReviews'));
         $totalTodayNew = array_sum(array_column($filteredLocations, 'todayNewReviews'));
         $totalPending = array_sum(array_column($filteredLocations, 'pendingCount'));
+        $totalDeleted = array_sum(array_column($filteredLocations, 'deletedReviews'));
         $ratings = array_filter(array_column($filteredLocations, 'averageRating'));
         $averageRating = count($ratings) > 0 ? round(array_sum($ratings) / count($ratings), 2) : 5.0;
 
@@ -2331,6 +2348,7 @@ class GoogleBusinessController extends Controller
             'totalReviews' => $totalReviews,
             'totalTodayNew' => $totalTodayNew,
             'totalPending' => $totalPending,
+            'totalDeletedReviews' => $totalDeleted,
             'averageRating' => $averageRating,
         ];
 
@@ -6883,6 +6901,38 @@ class GoogleBusinessController extends Controller
 
         $forceRefresh = $request->boolean('refresh', false);
         $requestedDate = $request->input('date');
+        $fromParam = trim((string) $request->input('from', ''));
+        $toParam = trim((string) $request->input('to', ''));
+
+        if (
+            $fromParam !== '' && $toParam !== ''
+            && preg_match('/^\d{4}-\d{2}-\d{2}$/', $fromParam)
+            && preg_match('/^\d{4}-\d{2}-\d{2}$/', $toParam)
+        ) {
+            $tz = 'Asia/Kolkata';
+            $todayDate = $this->getBusinessDate();
+            if ($fromParam > $toParam) {
+                [$fromParam, $toParam] = [$toParam, $fromParam];
+            }
+            if ($toParam > $todayDate) {
+                $toParam = $todayDate;
+            }
+            if ($fromParam > $toParam) {
+                $fromParam = $toParam;
+            }
+
+            if ($fromParam === $toParam) {
+                $requestedDate = $fromParam;
+            } else {
+                $token = $this->getPersistentToken() ?? [];
+                $userEmail = (string) ($token['user_email'] ?? Auth::user()?->email ?? 'Google Account');
+                $savedReport = $this->getServerData('gbp_multi_report_'.md5($userEmail));
+                $rangePayload = $this->buildCustomRangeMultiReport($fromParam, $toParam, $userEmail, is_array($savedReport) ? $savedReport : null, $todayDate);
+
+                return response()->json($this->filterReportForUser($rangePayload));
+            }
+        }
+
         $payload = $this->buildMultiProfileReportPayload(
             $forceRefresh,
             is_string($requestedDate) ? $requestedDate : null,
@@ -6954,6 +7004,28 @@ class GoogleBusinessController extends Controller
             if ($historicalReport) {
                 return $historicalReport;
             }
+
+            return [
+                'success' => true,
+                'hasReport' => false,
+                'isHistorical' => true,
+                'isToday' => false,
+                'reportDate' => $targetDate,
+                'userEmail' => $userEmail,
+                'generatedAt' => Carbon::parse($targetDate, $tz)->setTime(18, 0, 0)->toIso8601String(),
+                'message' => "No saved report found for {$targetDate}.",
+                'locations' => [],
+                'recentChanges' => [],
+                'overall' => [
+                    'totalProfiles' => 0,
+                    'totalReviews' => 0,
+                    'totalTodayNew' => 0,
+                    'totalPending' => 0,
+                    'totalDeletedReviews' => 0,
+                    'averageRating' => 0.0,
+                ],
+                'cached' => true,
+            ];
         }
 
         // Check whether the saved report on disk is actually from today (after 5:00 AM morning IST)
@@ -7092,6 +7164,7 @@ class GoogleBusinessController extends Controller
                         $prevReportRatingsMap
                     );
                     $savedReport['recentChanges'] = $this->getRecentChangesForLocations($savedReport['locations'], $todayDate);
+                    $savedReport['overall']['totalDeletedReviews'] = array_sum(array_column($savedReport['locations'], 'deletedReviews'));
                     $savedReport['cached'] = true;
                     $savedReport['hasReport'] = true;
                     $savedReport['isToday'] = $isTodayReport;
@@ -7522,6 +7595,7 @@ class GoogleBusinessController extends Controller
                 'totalReviews' => $combinedReviews,
                 'totalTodayNew' => $combinedTodayNew,
                 'totalPending' => $combinedPending,
+                'totalDeletedReviews' => array_sum(array_column($reportItems, 'deletedReviews')),
                 'averageRating' => $overallAverageRating,
             ],
             'cached' => false,
@@ -7741,6 +7815,362 @@ class GoogleBusinessController extends Controller
             'message' => 'Baseline snapshot updated successfully',
             'beforeTodayReviews' => $beforeCount,
         ]);
+    }
+
+    /**
+     * Build a custom date-range multi-profile report using the exact same structure as the daily WhatsApp report.
+     * Consolidates legacy duplicate keys identically to getDeepReport() and sums daily deleted reviews and targets.
+     *
+     * @param  array<string, mixed>|null  $currentSavedReport
+     * @return array<string, mixed>
+     */
+    protected function buildCustomRangeMultiReport(
+        string $fromDate,
+        string $toDate,
+        string $userEmail,
+        ?array $currentSavedReport,
+        string $todayDate
+    ): array {
+        $tz = 'Asia/Kolkata';
+        $fromCarbon = Carbon::createFromFormat('Y-m-d', $fromDate, $tz)->startOfDay();
+        $toCarbon = Carbon::createFromFormat('Y-m-d', $toDate, $tz)->startOfDay();
+        if ($fromCarbon->diffInDays($toCarbon) > 366) {
+            $fromCarbon = $toCarbon->copy()->subDays(366);
+            $fromDate = $fromCarbon->toDateString();
+        }
+        $rangeDays = (int) $fromCarbon->diffInDays($toCarbon) + 1;
+
+        $currentLocations = [];
+        $activeKeyByCleanId = [];
+        $activeKeyByStoreCode = [];
+        $activeKeysByTitle = [];
+        $activeKeysBySlug = [];
+
+        if (is_array($currentSavedReport) && ! empty($currentSavedReport['locations'])) {
+            foreach ($currentSavedReport['locations'] as $loc) {
+                $locId = (string) ($loc['id'] ?? ($loc['name'] ?? ''));
+                if ($locId === '') {
+                    continue;
+                }
+                $currentLocations[$locId] = $loc;
+                $cId = self::extractCleanLocationId($locId);
+                if ($cId !== '') {
+                    $activeKeyByCleanId[$cId] = $locId;
+                }
+                if (! empty($loc['v4Name'])) {
+                    $v4Clean = self::extractCleanLocationId((string) $loc['v4Name']);
+                    if ($v4Clean !== '') {
+                        $activeKeyByCleanId[$v4Clean] = $locId;
+                    }
+                }
+                $store = trim((string) ($loc['storeCode'] ?? ''));
+                if ($store !== '') {
+                    $activeKeyByStoreCode[$store] = $locId;
+                }
+                $normTitle = strtolower(trim((string) ($loc['title'] ?? '')));
+                if ($normTitle !== '') {
+                    $activeKeysByTitle[$normTitle][] = $locId;
+                }
+                $slug = User::resolveLocationSlug((string) ($loc['title'] ?? ''), $locId);
+                if ($slug !== null) {
+                    $activeKeysBySlug[$slug][] = $locId;
+                }
+            }
+        }
+
+        $resolveCanonicalLocKey = function (string $rawKey, string $title = '') use (
+            $currentLocations,
+            $activeKeyByCleanId,
+            $activeKeyByStoreCode,
+            $activeKeysByTitle,
+            $activeKeysBySlug
+        ): string {
+            if (isset($currentLocations[$rawKey])) {
+                return $rawKey;
+            }
+            $cId = self::extractCleanLocationId($rawKey);
+            if ($cId !== '' && isset($activeKeyByCleanId[$cId])) {
+                return $activeKeyByCleanId[$cId];
+            }
+            if ($cId !== '' && isset($activeKeyByStoreCode[$cId])) {
+                return $activeKeyByStoreCode[$cId];
+            }
+            $normTitle = strtolower(trim($title));
+            if ($normTitle !== '' && isset($activeKeysByTitle[$normTitle]) && count($activeKeysByTitle[$normTitle]) === 1) {
+                return $activeKeysByTitle[$normTitle][0];
+            }
+            $slug = User::resolveLocationSlug($title, $rawKey);
+            if ($slug !== null && isset($activeKeysBySlug[$slug]) && count($activeKeysBySlug[$slug]) === 1) {
+                return $activeKeysBySlug[$slug][0];
+            }
+
+            return $rawKey;
+        };
+
+        self::syncHistoricalChangeLogsFromReportItems(null, $toDate);
+
+        $rawItems = ReviewReportItem::query()
+            ->whereDate('report_date', '>=', $fromDate)
+            ->whereDate('report_date', '<=', $toDate)
+            ->orderBy('report_date', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
+
+        $priorRowsBeforeFrom = [];
+        foreach (ReviewReportItem::query()->whereDate('report_date', '<', $fromDate)->orderBy('report_date', 'asc')->orderBy('id', 'asc')->get() as $prItem) {
+            $canonKey = $resolveCanonicalLocKey((string) $prItem->location_name, (string) $prItem->title);
+            $pClean = self::extractCleanLocationId($canonKey);
+            if ($pClean !== '') {
+                $priorRowsBeforeFrom[$pClean] = $prItem;
+            }
+        }
+
+        $perLocDate = [];
+        foreach ($rawItems as $item) {
+            $origKey = (string) $item->location_name;
+            $title = (string) $item->title;
+            $canonKey = $resolveCanonicalLocKey($origKey, $title);
+            $dStr = $item->report_date instanceof Carbon
+                ? $item->report_date->toDateString()
+                : substr((string) $item->report_date, 0, 10);
+
+            if (! isset($perLocDate[$canonKey][$dStr]) || $origKey === $canonKey) {
+                $perLocDate[$canonKey][$dStr] = $item;
+            }
+        }
+
+        // Preload weekly targets for each Monday touched in [fromDate, toDate]
+        $weekTargetsByMonday = [];
+        $dateCursor = $fromCarbon->copy();
+        while ($dateCursor->lte($toCarbon)) {
+            $monStr = $dateCursor->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+            if (! isset($weekTargetsByMonday[$monStr])) {
+                $rawWeekTargets = $this->getServerData('gbp_review_targets_'.$monStr);
+                if (! is_array($rawWeekTargets)) {
+                    $rawWeekTargets = [];
+                }
+                $weekTargetsByMonday[$monStr] = self::getTargetsWithCarryForward($monStr, $rawWeekTargets);
+            }
+            $dateCursor->addDay();
+        }
+
+        $changeLogsInRange = ProfileChangeLog::query()
+            ->whereDate('business_date', '>=', $fromDate)
+            ->whereDate('business_date', '<=', $toDate)
+            ->orderByDesc('changed_at')
+            ->orderByDesc('id')
+            ->limit(200)
+            ->get();
+
+        $allLocKeys = array_unique(array_merge(array_keys($perLocDate), $toDate >= $todayDate ? array_keys($currentLocations) : []));
+        $reportItems = [];
+
+        foreach ($allLocKeys as $locKey) {
+            $cur = $currentLocations[$locKey] ?? null;
+            $dateRows = $perLocDate[$locKey] ?? [];
+            ksort($dateRows);
+
+            if (empty($dateRows) && ! ($cur && $toDate >= $todayDate)) {
+                continue;
+            }
+
+            $firstRow = ! empty($dateRows) ? reset($dateRows) : null;
+            $lastRow = ! empty($dateRows) ? end($dateRows) : null;
+            $title = (string) ($cur['title'] ?? ($lastRow?->title ?? 'Google Profile'));
+            $v4Name = $cur['v4Name'] ?? ($lastRow?->v4_name ?? null);
+            $cleanId = self::extractCleanLocationId($locKey ?: (string) $v4Name);
+            $priorBefore = $cleanId !== '' ? ($priorRowsBeforeFrom[$cleanId] ?? null) : null;
+
+            $rangeNew = 0;
+            $rangeDeleted = 0;
+            $prevTotalForLoop = $priorBefore ? (int) $priorBefore->total_reviews : null;
+            $rangeTargetSum = 0;
+            $rangeDeliveredSum = 0;
+            $coveredDates = [];
+
+            foreach ($dateRows as $dStr => $row) {
+                $coveredDates[$dStr] = true;
+                $b = (int) $row->before_today_reviews;
+                $t = (int) $row->total_reviews;
+                $n = max(0, (int) $row->today_new_reviews);
+                $diff = $t - $b;
+
+                $del = 0;
+                if ($b > 0) {
+                    if ($diff < 0) {
+                        $del = abs($diff) + $n;
+                    } elseif ($n > $diff) {
+                        $del = $n - $diff;
+                    }
+                } elseif ($prevTotalForLoop !== null && $t < $prevTotalForLoop) {
+                    $del = ($prevTotalForLoop - $t) + $n;
+                }
+
+                $rangeNew += $n;
+                $rangeDeleted += $del;
+                $prevTotalForLoop = $t;
+
+                $dCarbon = Carbon::createFromFormat('Y-m-d', $dStr, $tz);
+                $monStr = $dCarbon->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+                $dayIdx = ((int) $dCarbon->dayOfWeekIso) - 1;
+                $tConf = self::resolveSavedTargetConfig($weekTargetsByMonday[$monStr] ?? [], $locKey, $v4Name, $cur['name'] ?? null);
+                $dTarget = (is_array($tConf) && isset($tConf['dailyTargets'][$dayIdx])) ? (int) $tConf['dailyTargets'][$dayIdx] : 5;
+                $dVerified = (is_array($tConf) && isset($tConf['verifiedReviews'][$dayIdx])) ? (int) $tConf['verifiedReviews'][$dayIdx] : 0;
+                $rangeTargetSum += $dTarget;
+                $rangeDeliveredSum += max($dVerified, $n);
+            }
+
+            // Include today's live numbers if range extends to today and SQL doesn't have today yet
+            if ($cur && $toDate >= $todayDate && ! isset($coveredDates[$todayDate])) {
+                $coveredDates[$todayDate] = true;
+                $cBefore = (int) ($cur['beforeTodayReviews'] ?? 0);
+                $cTotal = (int) ($cur['totalReviews'] ?? 0);
+                $cNew = max(0, (int) ($cur['todayNewReviews'] ?? 0));
+                $cDiff = $cTotal - $cBefore;
+                $cDel = 0;
+                if ($cBefore > 0) {
+                    if ($cDiff < 0) {
+                        $cDel = abs($cDiff) + $cNew;
+                    } elseif ($cNew > $cDiff) {
+                        $cDel = $cNew - $cDiff;
+                    }
+                }
+                $rangeNew += $cNew;
+                $rangeDeleted += $cDel;
+
+                $dCarbon = Carbon::createFromFormat('Y-m-d', $todayDate, $tz);
+                $monStr = $dCarbon->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+                $dayIdx = ((int) $dCarbon->dayOfWeekIso) - 1;
+                $tConf = self::resolveSavedTargetConfig($weekTargetsByMonday[$monStr] ?? [], $locKey, $v4Name, $cur['name'] ?? null);
+                $dTarget = (is_array($tConf) && isset($tConf['dailyTargets'][$dayIdx])) ? (int) $tConf['dailyTargets'][$dayIdx] : 5;
+                $dVerified = (is_array($tConf) && isset($tConf['verifiedReviews'][$dayIdx])) ? (int) $tConf['verifiedReviews'][$dayIdx] : 0;
+                $rangeTargetSum += $dTarget;
+                $rangeDeliveredSum += max($dVerified, $cNew);
+            }
+
+            // For dates in [fromDate, toDate] without any SQL row, still count the standing daily target
+            $tCursor = $fromCarbon->copy();
+            while ($tCursor->lte($toCarbon)) {
+                $ds = $tCursor->toDateString();
+                if (! isset($coveredDates[$ds])) {
+                    $monStr = $tCursor->copy()->startOfWeek(Carbon::MONDAY)->toDateString();
+                    $dayIdx = ((int) $tCursor->dayOfWeekIso) - 1;
+                    $tConf = self::resolveSavedTargetConfig($weekTargetsByMonday[$monStr] ?? [], $locKey, $v4Name, $cur['name'] ?? null);
+                    $rangeTargetSum += (is_array($tConf) && isset($tConf['dailyTargets'][$dayIdx])) ? (int) $tConf['dailyTargets'][$dayIdx] : 5;
+                }
+                $tCursor->addDay();
+            }
+
+            $openingReviews = $firstRow
+                ? ((int) $firstRow->before_today_reviews > 0
+                    ? (int) $firstRow->before_today_reviews
+                    : ($priorBefore ? (int) $priorBefore->total_reviews : (int) $firstRow->total_reviews))
+                : (int) ($cur['beforeTodayReviews'] ?? 0);
+
+            $closingReviews = ($cur && $toDate >= $todayDate)
+                ? (int) ($cur['totalReviews'] ?? ($lastRow?->total_reviews ?? 0))
+                : (int) ($lastRow?->total_reviews ?? 0);
+
+            $closingRating = ($cur && $toDate >= $todayDate)
+                ? round((float) ($cur['averageRating'] ?? ($lastRow?->average_rating ?? 0)), 1)
+                : round((float) ($lastRow?->average_rating ?? 0), 1);
+
+            $openingRating = $priorBefore && (float) $priorBefore->average_rating > 0
+                ? round((float) $priorBefore->average_rating, 1)
+                : ($firstRow && (float) $firstRow->average_rating > 0
+                    ? round((float) $firstRow->average_rating, 1)
+                    : $closingRating);
+
+            $ratingDiff = ($openingRating > 0 && $closingRating > 0)
+                ? round($closingRating - $openingRating, 1)
+                : 0.0;
+
+            $staffList = self::getPermanentAssignedStaff($title);
+            $staffBracket = self::getPermanentStaffBracket($title);
+            $staffPhone = self::getPermanentStaffPhone($title);
+
+            $reportItems[] = [
+                'id' => $locKey,
+                'name' => $locKey,
+                'v4Name' => $v4Name,
+                'title' => $title,
+                'address' => (string) ($cur['address'] ?? ($lastRow?->address ?? '')),
+                'storeCode' => $cur['storeCode'] ?? ($lastRow?->store_code ?? null),
+                'totalReviews' => $closingReviews,
+                'beforeTodayReviews' => $openingReviews,
+                'todayNewReviews' => $rangeNew,
+                'deletedReviews' => $rangeDeleted,
+                'difference' => $closingReviews - $openingReviews,
+                'averageRating' => $closingRating,
+                'beforeTodayRating' => $openingRating,
+                'previousRating' => $openingRating,
+                'ratingDifference' => $ratingDiff,
+                'ratingChangeType' => $ratingDiff <= -0.05 ? 'drop' : ($ratingDiff >= 0.05 ? 'increase' : 'same'),
+                'repliedCount' => (int) ($cur['repliedCount'] ?? ($lastRow?->replied_count ?? 0)),
+                'pendingCount' => (int) ($cur['pendingCount'] ?? ($lastRow?->pending_count ?? 0)),
+                'reviewLink' => $cur['reviewLink'] ?? ($lastRow?->review_link ?? null),
+                'assignedStaff' => $staffList,
+                'assignedStaffBracket' => $staffBracket,
+                'assignedStaffPhone' => $staffPhone,
+                'rangeTarget' => $rangeTargetSum,
+                'rangeDelivered' => $rangeDeliveredSum,
+            ];
+        }
+
+        usort($reportItems, function (array $a, array $b): int {
+            $ratingA = (float) ($a['averageRating'] ?? 0);
+            $ratingB = (float) ($b['averageRating'] ?? 0);
+            if ($ratingA == $ratingB) {
+                return ($a['totalReviews'] ?? 0) <=> ($b['totalReviews'] ?? 0);
+            }
+
+            return $ratingA <=> $ratingB;
+        });
+
+        $serializedChanges = [];
+        $allowedCleanIds = [];
+        foreach ($reportItems as $item) {
+            $cId = self::extractCleanLocationId((string) ($item['name'] ?? ($item['id'] ?? '')));
+            if ($cId !== '') {
+                $allowedCleanIds[$cId] = true;
+            }
+        }
+        foreach ($changeLogsInRange as $lg) {
+            $canonKey = $resolveCanonicalLocKey((string) $lg->location_name, (string) $lg->title);
+            $cId = self::extractCleanLocationId($canonKey);
+            if ($cId !== '' && isset($allowedCleanIds[$cId])) {
+                $serializedChanges[] = self::serializeProfileChangeLog($lg);
+            }
+        }
+
+        $ratings = array_filter(array_column($reportItems, 'averageRating'));
+        $avgRating = count($ratings) > 0 ? round(array_sum($ratings) / count($ratings), 2) : 0.0;
+
+        return [
+            'success' => true,
+            'hasReport' => ! empty($reportItems),
+            'isHistorical' => true,
+            'isCustomRange' => true,
+            'isToday' => false,
+            'fromDate' => $fromDate,
+            'toDate' => $toDate,
+            'rangeDays' => $rangeDays,
+            'reportDate' => $toDate,
+            'userEmail' => $userEmail,
+            'generatedAt' => Carbon::now($tz)->toIso8601String(),
+            'message' => empty($reportItems) ? "No saved reports found between {$fromDate} and {$toDate}." : null,
+            'locations' => $reportItems,
+            'recentChanges' => $serializedChanges,
+            'overall' => [
+                'totalProfiles' => count($reportItems),
+                'totalReviews' => array_sum(array_column($reportItems, 'totalReviews')),
+                'totalTodayNew' => array_sum(array_column($reportItems, 'todayNewReviews')),
+                'totalPending' => array_sum(array_column($reportItems, 'pendingCount')),
+                'totalDeletedReviews' => array_sum(array_column($reportItems, 'deletedReviews')),
+                'averageRating' => $avgRating,
+            ],
+            'cached' => true,
+        ];
     }
 
     /**

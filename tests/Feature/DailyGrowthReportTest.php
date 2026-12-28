@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Models\ProfileChangeLog;
+use App\Models\ReviewReport;
+use App\Models\ReviewReportItem;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -517,5 +519,95 @@ class DailyGrowthReportTest extends TestCase
             ->assertOk();
 
         $this->assertEquals(0, ProfileChangeLog::where('location_name', $locName)->count());
+    }
+
+    public function test_custom_range_multi_profile_report_aggregates_deleted_reviews_and_isolates_members(): void
+    {
+        $ownerEmail = 'admin@example.com';
+        $hospId = 'locations/11341061962018922242';
+        $sainikId = 'locations/770084762805015815';
+
+        Cache::forever('gbp_persistent_google_token', [
+            'access_token' => 'ya29.range-token',
+            'user_email' => $ownerEmail,
+        ]);
+        Cache::forever('gbp_multi_report_'.md5($ownerEmail), [
+            'success' => true,
+            'hasReport' => true,
+            'generatedAt' => Carbon::now('Asia/Kolkata')->toIso8601String(),
+            'locations' => [
+                ['id' => $hospId, 'name' => $hospId, 'title' => 'Prince Hospital, Sikar', 'averageRating' => 4.6, 'totalReviews' => 210, 'beforeTodayReviews' => 208, 'todayNewReviews' => 2, 'difference' => 2, 'repliedCount' => 200, 'pendingCount' => 10],
+                ['id' => $sainikId, 'name' => $sainikId, 'title' => 'Prince Sainik School', 'averageRating' => 4.9, 'totalReviews' => 389, 'beforeTodayReviews' => 386, 'todayNewReviews' => 4, 'difference' => 3, 'repliedCount' => 380, 'pendingCount' => 9],
+            ],
+        ]);
+
+        foreach (['2026-12-20', '2026-12-21', '2026-12-22'] as $d) {
+            $rep = ReviewReport::create([
+                'report_date' => $d,
+                'user_email' => $ownerEmail,
+                'total_profiles' => 2,
+                'total_reviews' => 590,
+                'total_today_new' => 5,
+                'total_pending' => 10,
+                'average_rating' => 4.75,
+            ]);
+
+            if ($d === '2026-12-20') {
+                // Sainik: 380 -> 382 (+3 new, 1 deleted!)
+                ReviewReportItem::create(['report_id' => $rep->id, 'report_date' => $d, 'location_name' => $sainikId, 'title' => 'Prince Sainik School', 'before_today_reviews' => 380, 'total_reviews' => 382, 'today_new_reviews' => 3, 'difference' => 2, 'average_rating' => 4.9, 'replied_count' => 375, 'pending_count' => 7]);
+                ReviewReportItem::create(['report_id' => $rep->id, 'report_date' => $d, 'location_name' => $hospId, 'title' => 'Prince Hospital, Sikar', 'before_today_reviews' => 200, 'total_reviews' => 202, 'today_new_reviews' => 2, 'difference' => 2, 'average_rating' => 4.6, 'replied_count' => 195, 'pending_count' => 7]);
+            } elseif ($d === '2026-12-21') {
+                // Sainik: 382 -> 381 (+1 new, 2 deleted!)
+                ReviewReportItem::create(['report_id' => $rep->id, 'report_date' => $d, 'location_name' => $sainikId, 'title' => 'Prince Sainik School', 'before_today_reviews' => 382, 'total_reviews' => 381, 'today_new_reviews' => 1, 'difference' => -1, 'average_rating' => 4.8, 'replied_count' => 374, 'pending_count' => 7]);
+                ReviewReportItem::create(['report_id' => $rep->id, 'report_date' => $d, 'location_name' => $hospId, 'title' => 'Prince Hospital, Sikar', 'before_today_reviews' => 202, 'total_reviews' => 205, 'today_new_reviews' => 3, 'difference' => 3, 'average_rating' => 4.7, 'replied_count' => 198, 'pending_count' => 7]);
+            } else {
+                // Sainik: 381 -> 386 (+5 new, 0 deleted)
+                ReviewReportItem::create(['report_id' => $rep->id, 'report_date' => $d, 'location_name' => $sainikId, 'title' => 'Prince Sainik School', 'before_today_reviews' => 381, 'total_reviews' => 386, 'today_new_reviews' => 5, 'difference' => 5, 'average_rating' => 4.9, 'replied_count' => 378, 'pending_count' => 8]);
+                ReviewReportItem::create(['report_id' => $rep->id, 'report_date' => $d, 'location_name' => $hospId, 'title' => 'Prince Hospital, Sikar', 'before_today_reviews' => 205, 'total_reviews' => 208, 'today_new_reviews' => 4, 'difference' => 3, 'average_rating' => 4.6, 'replied_count' => 200, 'pending_count' => 8]);
+            }
+        }
+
+        $res = $this->getJson('/api/gbp/multi-profile-report?from=2026-12-20&to=2026-12-22')
+            ->assertOk()
+            ->assertJsonPath('isCustomRange', true)
+            ->assertJsonPath('fromDate', '2026-12-20')
+            ->assertJsonPath('toDate', '2026-12-22')
+            ->assertJsonPath('rangeDays', 3)
+            ->assertJsonPath('overall.totalDeletedReviews', 4);
+
+        $sainik = collect($res->json('locations'))->firstWhere('id', $sainikId);
+        $this->assertNotNull($sainik);
+        $this->assertSame(380, $sainik['beforeTodayReviews']);
+        $this->assertSame(386, $sainik['totalReviews']);
+        $this->assertSame(9, $sainik['todayNewReviews']);
+        $this->assertSame(3, $sainik['deletedReviews']);
+        $this->assertSame(6, $sainik['difference']);
+        $this->assertSame(15, $sainik['rangeTarget']);
+
+        $hosp = collect($res->json('locations'))->firstWhere('id', $hospId);
+        $this->assertNotNull($hosp);
+        $this->assertSame(9, $hosp['todayNewReviews']);
+        $this->assertSame(1, $hosp['deletedReviews']);
+
+        // Member strictly sees only assigned profile on custom range
+        $hospMember = User::factory()->create([
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince Hospital, Sikar',
+        ]);
+        $memberRes = $this->actingAs($hospMember)
+            ->getJson('/api/gbp/multi-profile-report?from=2026-12-20&to=2026-12-22')
+            ->assertOk()
+            ->assertJsonPath('overall.totalProfiles', 1)
+            ->assertJsonPath('overall.totalDeletedReviews', 1);
+        $this->assertSame('Prince Hospital, Sikar', $memberRes->json('locations.0.title'));
+
+        // Requesting a past date with no saved report returns hasReport: false instead of today's data
+        $this->actingAs(User::factory()->create(['role' => 'admin', 'status' => 'active']))
+            ->getJson('/api/gbp/multi-profile-report?date=2025-01-15')
+            ->assertOk()
+            ->assertJsonPath('hasReport', false)
+            ->assertJsonPath('isHistorical', true)
+            ->assertJsonPath('locations', []);
     }
 }
