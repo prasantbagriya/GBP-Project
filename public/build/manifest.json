@@ -19,7 +19,7 @@
     ]
   },
   "resources/js/components/DailyReviewTargetPage.tsx": {
-    "file": "assets/DailyReviewTargetPage-CpAz-WOM.js",
+    "file": "assets/DailyReviewTargetPage-COacP1NG.js",
     "name": "DailyReviewTargetPage",
     "src": "resources/js/components/DailyReviewTargetPage.tsx",
     "isDynamicEntry": true,
@@ -42,7 +42,7 @@
     ]
   },
   "resources/js/components/TeamManagement.tsx": {
-    "file": "assets/TeamManagement-Z85eulfY.js",
+    "file": "assets/TeamManagement-DNy-MC-B.js",
     "name": "TeamManagement",
     "src": "resources/js/components/TeamManagement.tsx",
     "isDynamicEntry": true,
@@ -76,7 +76,7 @@
     ]
   },
   "resources/js/components/reports/DeepAuditReportPage.tsx": {
-    "file": "assets/DeepAuditReportPage-DwOA-umR.js",
+    "file": "assets/DeepAuditReportPage-Bhghu6GN.js",
     "name": "DeepAuditReportPage",
     "src": "resources/js/components/reports/DeepAuditReportPage.tsx",
     "isDynamicEntry": true,
@@ -88,7 +88,7 @@
     ]
   },
   "resources/js/components/reports/ReportsDashboard.tsx": {
-    "file": "assets/ReportsDashboard-D6HDQWxI.js",
+    "file": "assets/ReportsDashboard-CYjGJWxr.js",
     "name": "ReportsDashboard",
     "src": "resources/js/components/reports/ReportsDashboard.tsx",
     "isDynamicEntry": true,
@@ -100,7 +100,7 @@
     ]
   },
   "resources/js/main.tsx": {
-    "file": "assets/main-CDhJpUs0.js",
+    "file": "assets/main-CmMsREGP.js",
     "name": "main",
     "src": "resources/js/main.tsx",
     "isEntry": true,

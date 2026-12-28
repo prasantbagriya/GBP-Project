@@ -79,7 +79,8 @@ class User extends Authenticatable
 
     /**
      * Resolve a canonical location slug for Prince Edu Hub network branches.
-     * Prevents overlap between distinct branches (e.g. NDA vs Defence vs Academy).
+     * Ensures every distinct campus (including Lotus Valley, RBSE, and PCP branches)
+     * maps to its own unique slug to prevent cross-branch access leaks.
      */
     public static function resolveLocationSlug(string $text, string $id = ''): ?string
     {
@@ -107,7 +108,24 @@ class User extends Authenticatable
             return 'defence';
         }
         if (str_contains($t, 'lotus')) {
-            return 'lotus';
+            if (str_contains($t, 'piprali')) {
+                return 'lotus_piprali';
+            }
+            if (str_contains($t, 'palwas')) {
+                return 'lotus_palwas';
+            }
+
+            return 'lotus_academy';
+        }
+        if (str_contains($t, 'rbse') || str_contains($t, 'residential')) {
+            if (str_contains($t, 'piprali')) {
+                return 'rbse_piprali';
+            }
+            if (str_contains($t, 'residential')) {
+                return 'rbse_residential';
+            }
+
+            return 'rbse_palwas';
         }
         if (str_contains($t, 'jaipur')) {
             return 'jaipur';
@@ -115,16 +133,16 @@ class User extends Authenticatable
         if (str_contains($t, 'prime') || str_contains($t, 'rahul')) {
             return 'prime';
         }
-        if (str_contains($t, 'piprali')) {
-            return 'piprali';
+        if (str_contains($t, 'brainy')) {
+            return 'brainy';
         }
-        if (str_contains($t, 'rbse')) {
-            return 'rbse_palwas';
+        if (str_contains($t, 'piprali')) {
+            return 'pcp_piprali';
         }
         if (str_contains($t, 'college') && ! str_contains($t, 'medical')) {
             return 'college';
         }
-        if (str_contains($t, 'academy') && ! str_contains($t, 'nda') && ! str_contains($t, 'defence')) {
+        if (str_contains($t, 'academy') && ! str_contains($t, 'nda') && ! str_contains($t, 'defence') && ! str_contains($t, 'lotus')) {
             return 'academy';
         }
 

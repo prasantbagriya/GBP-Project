@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Controllers\GoogleBusinessController;
+use App\Models\ReviewReport;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
@@ -10,6 +11,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class TeamManagementSecurityTest extends TestCase
@@ -342,5 +344,140 @@ class TeamManagementSecurityTest extends TestCase
             ->assertOk()
             ->assertJsonPath('targets.locations/sainik.assignedMemberIds', [])
             ->assertJsonPath('targets.locations/sainik.hasCustomAssignment', false);
+    }
+
+    public function test_all_active_branches_have_unique_slugs_and_no_cross_branch_leaks(): void
+    {
+        $branches = [
+            'locations/11341061962018922242' => 'Prince Hospital, Sikar',
+            'locations/4936449928671220296' => 'PCP Sikar (Prime Branch)',
+            'locations/4426255069336100181' => 'PCP Sikar (Brainy Campus)',
+            'locations/16396170246482017434' => 'Prince NDA Academy, Sikar - UPSC + SSB',
+            'locations/15671875627063766406' => 'PCP Sikar - Piprali Road Campus',
+            'locations/17374950570907150089' => 'Prince Medical College, Sikar',
+            'locations/16932884379223104016' => 'Floreto World School, Sikar',
+            'locations/9714646336191520469' => 'Prince College, Sikar',
+            'locations/9420334696714184835' => 'Prince Academy of Higher Education',
+            'locations/1004355570809401037' => 'Prince Defence Academy',
+            'locations/3011805848844019922' => 'Prince Eduhub Guest House Sikar',
+            'locations/770084762805015815' => 'Prince Sainik School',
+            'locations/1691836438444003476' => 'PCP Jaipur',
+            'locations/2367334172282846270' => 'Prince RBSE School - Palwas Road Campus',
+            'locations/11667620577807600129' => 'Prince Lotus Valley Academy',
+            'locations/10660959594154307661' => 'Prince Lotus Valley - Piprali Road Campus',
+            'locations/16452083031700735463' => 'Prince RBSE School - Piprali Road Campus',
+            'locations/13734347602897145663' => 'Prince Residential School (RBSE)',
+            'locations/12140080583275444266' => 'Prince Lotus Valley School - Palwas Road Campus',
+        ];
+
+        $slugs = [];
+        foreach ($branches as $id => $title) {
+            $slug = User::resolveLocationSlug($title, $id);
+            $this->assertNotNull($slug, "Expected canonical slug for {$title}");
+            $slugs[$id] = $slug;
+        }
+
+        // Every single one of the 19 active branches must map to a distinct slug
+        $this->assertCount(19, array_unique(array_values($slugs)));
+
+        $vijay = User::factory()->create([
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'PCP Sikar - Piprali Road Campus',
+        ]);
+        $this->assertTrue($vijay->canAccessLocation('PCP Sikar - Piprali Road Campus', 'locations/15671875627063766406'));
+        $this->assertFalse($vijay->canAccessLocation('Prince RBSE School - Piprali Road Campus', 'locations/16452083031700735463'));
+        $this->assertFalse($vijay->canAccessLocation('Prince Lotus Valley - Piprali Road Campus', 'locations/10660959594154307661'));
+        $this->assertFalse($vijay->canAccessLocation('PCP Sikar (Prime Branch)', 'locations/4936449928671220296'));
+        $this->assertFalse($vijay->canAccessLocation('PCP Sikar (Brainy Campus)', 'locations/4426255069336100181'));
+
+        $santosh = User::factory()->create([
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince RBSE School - Palwas Road Campus',
+        ]);
+        $this->assertTrue($santosh->canAccessLocation('Prince RBSE School - Palwas Road Campus', 'locations/2367334172282846270'));
+        $this->assertFalse($santosh->canAccessLocation('Prince Residential School (RBSE)', 'locations/13734347602897145663'));
+        $this->assertFalse($santosh->canAccessLocation('Prince RBSE School - Piprali Road Campus', 'locations/16452083031700735463'));
+        $this->assertFalse($santosh->canAccessLocation('Prince Lotus Valley School - Palwas Road Campus', 'locations/12140080583275444266'));
+
+        $lotusPiprali = User::factory()->create([
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince Lotus Valley - Piprali Road Campus',
+        ]);
+        $this->assertTrue($lotusPiprali->canAccessLocation('Prince Lotus Valley - Piprali Road Campus', 'locations/10660959594154307661'));
+        $this->assertFalse($lotusPiprali->canAccessLocation('Prince Lotus Valley Academy', 'locations/11667620577807600129'));
+        $this->assertFalse($lotusPiprali->canAccessLocation('Prince Lotus Valley School - Palwas Road Campus', 'locations/12140080583275444266'));
+        $this->assertFalse($lotusPiprali->canAccessLocation('PCP Sikar - Piprali Road Campus', 'locations/15671875627063766406'));
+    }
+
+    public function test_non_admin_report_refresh_does_not_overwrite_shared_global_report_cache(): void
+    {
+        $ownerEmail = 'owner_isolation@example.com';
+        $reportKey = 'gbp_multi_report_'.md5($ownerEmail);
+        $today = now('Asia/Kolkata')->toDateString();
+
+        $hospMember = User::factory()->create([
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince Hospital, Sikar',
+        ]);
+
+        Cache::forever('gbp_system_google_token', [
+            'access_token' => 'ya29.isolation-test',
+            'user_email' => $ownerEmail,
+        ]);
+
+        // Seed existing global 2-profile report, but leave locations cache empty (simulating post-clear-cache state)
+        Cache::forever($reportKey, [
+            'success' => true,
+            'hasReport' => true,
+            'generatedAt' => now('Asia/Kolkata')->toIso8601String(),
+            'locations' => [
+                ['id' => 'locations/11341061962018922242', 'name' => 'locations/11341061962018922242', 'title' => 'Prince Hospital, Sikar', 'averageRating' => 4.5, 'totalReviews' => 200],
+                ['id' => 'locations/770084762805015815', 'name' => 'locations/770084762805015815', 'title' => 'Prince Sainik School', 'averageRating' => 4.9, 'totalReviews' => 389],
+            ],
+            'overall' => [
+                'totalProfiles' => 2,
+                'totalReviews' => 589,
+                'totalTodayNew' => 0,
+                'totalPending' => 0,
+                'averageRating' => 4.7,
+            ],
+        ]);
+        Cache::forget('gbp_locations_'.md5($ownerEmail));
+
+        Http::fake([
+            'https://mybusinessaccountmanagement.googleapis.com/v1/accounts' => Http::response([
+                'accounts' => [['name' => 'accounts/111']],
+            ]),
+            'https://mybusinessbusinessinformation.googleapis.com/v1/accounts/111/locations*' => Http::response([
+                'locations' => [
+                    ['name' => 'locations/11341061962018922242', 'title' => 'Prince Hospital, Sikar'],
+                    ['name' => 'locations/770084762805015815', 'title' => 'Prince Sainik School'],
+                ],
+            ]),
+            'https://mybusiness.googleapis.com/v4/accounts/111/locations/11341061962018922242/reviews*' => Http::response([
+                'reviews' => [],
+                'averageRating' => 4.6,
+                'totalReviewCount' => 201,
+            ]),
+            '*' => Http::response([], 404),
+        ]);
+
+        $res = $this->actingAs($hospMember)
+            ->getJson('/api/gbp/multi-profile-report?refresh=true')
+            ->assertOk();
+
+        $this->assertCount(1, $res->json('locations'));
+        $this->assertSame('Prince Hospital, Sikar', $res->json('locations.0.title'));
+
+        // Shared global cache must still retain BOTH profiles
+        $globalCached = Cache::get($reportKey);
+        $this->assertIsArray($globalCached);
+        $this->assertCount(2, $globalCached['locations']);
+        $this->assertSame(2, $globalCached['overall']['totalProfiles']);
+        $this->assertSame(0, ReviewReport::where('report_date', $today)->where('user_email', $ownerEmail)->count());
     }
 }

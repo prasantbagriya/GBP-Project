@@ -211,8 +211,12 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     fetchData();
   }, []);
 
-  // Load and sync team members strictly from SQL database (pruning deleted/inactive users)
+  // Load and sync team members strictly from SQL database (admin-only endpoint to avoid 403 noise for members)
   useEffect(() => {
+    if (currentUser?.role !== 'admin') {
+      return;
+    }
+
     const loadTeamFromApi = async () => {
       try {
         const res = await fetch(`/api/team/members?_t=${Date.now()}`, {
@@ -255,7 +259,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       window.removeEventListener('gbp_team_updated', handleTeamUpdate);
       window.removeEventListener('storage', handleTeamUpdate);
     };
-  }, []);
+  }, [currentUser?.role]);
 
   const fetchData = async (forceRefresh: boolean = false) => {
     setLoading(true);

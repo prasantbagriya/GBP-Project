@@ -176,31 +176,33 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         setTargetsMap(localInit);
       }
 
-      try {
-        const res = await fetch(`/api/team/members?_t=${Date.now()}`, {
-          cache: 'no-store',
-          headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success && Array.isArray(data.members)) {
-            setRuntimeTeamMembers(data.members);
-            setTeamApiLoaded(true);
-            const activeMembers = data.members
-              .filter((m: any) => m && m.status !== 'inactive' && m.name)
-              .map((m: any) => ({
-                id: 'u_' + m.id,
-                name: String(m.name).trim(),
-                phone: m.phone ? String(m.phone).trim() : undefined,
-                role: m.role === 'admin' ? 'Admin' : 'Team Member',
-              }));
-            setTeamMembers(activeMembers.map(({ id, name, phone }: any) => ({ id, name, phone })));
-            try {
-              localStorage.setItem('gbp_global_target_members', JSON.stringify(activeMembers));
-            } catch {}
+      if (currentUser?.role === 'admin') {
+        try {
+          const res = await fetch(`/api/team/members?_t=${Date.now()}`, {
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.success && Array.isArray(data.members)) {
+              setRuntimeTeamMembers(data.members);
+              setTeamApiLoaded(true);
+              const activeMembers = data.members
+                .filter((m: any) => m && m.status !== 'inactive' && m.name)
+                .map((m: any) => ({
+                  id: 'u_' + m.id,
+                  name: String(m.name).trim(),
+                  phone: m.phone ? String(m.phone).trim() : undefined,
+                  role: m.role === 'admin' ? 'Admin' : 'Team Member',
+                }));
+              setTeamMembers(activeMembers.map(({ id, name, phone }: any) => ({ id, name, phone })));
+              try {
+                localStorage.setItem('gbp_global_target_members', JSON.stringify(activeMembers));
+              } catch {}
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
       const serverRes = await fetchTargetsFromServer(currentWeekStartStr);
       if (serverRes) {
@@ -243,7 +245,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       window.removeEventListener('focus', handleVisibility);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [currentWeekStartStr, selectedDateMode]);
+  }, [currentWeekStartStr, selectedDateMode, currentUser?.role]);
 
   const getReportStaffBracket = (loc: ProfileReportItem): string => {
     const conf = resolveTargetConfig(targetsMap, loc);

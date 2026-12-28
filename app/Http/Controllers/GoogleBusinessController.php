@@ -7110,6 +7110,8 @@ class GoogleBusinessController extends Controller
         }
 
         // 2. Fetch fresh live report from Google on explicit user request or midnight rollover
+        // Only admins or console/scheduled sync jobs may persist to the shared global report cache and SQL totals
+        $canPersistGlobalReport = $this->allowConsoleSystemToken || (Auth::check() && Auth::user()->isAdmin());
         // Use cached locations profile list if available to avoid redundant account management calls
         $accountKey = 'gbp_locations_'.md5($token['user_email'] ?? 'default');
         $cachedLocations = $this->getServerData($accountKey);
@@ -7121,8 +7123,12 @@ class GoogleBusinessController extends Controller
             $locations = $locationsData['locations'] ?? [];
         }
 
+        if (! $canPersistGlobalReport) {
+            $locations = $this->filterLocationsForUser($locations);
+        }
+
         if (empty($locations) && ! empty($savedReport['locations'])) {
-            $locations = array_map(function ($sl) {
+            $fallbackLocations = array_map(function ($sl) {
                 return [
                     'name' => $sl['id'] ?? ($sl['name'] ?? ''),
                     'v4Name' => $sl['v4Name'] ?? ($sl['id'] ?? ($sl['name'] ?? '')),
@@ -7132,6 +7138,7 @@ class GoogleBusinessController extends Controller
                     'metadata' => ['placeId' => null],
                 ];
             }, $savedReport['locations']);
+            $locations = $canPersistGlobalReport ? $fallbackLocations : $this->filterLocationsForUser($fallbackLocations);
         }
 
         if (empty($locations)) {
@@ -7150,7 +7157,9 @@ class GoogleBusinessController extends Controller
                 ],
                 'cached' => false,
             ];
-            $this->saveServerData($reportKey, $emptyReport);
+            if ($canPersistGlobalReport) {
+                $this->saveServerData($reportKey, $emptyReport);
+            }
 
             return $emptyReport;
         }
@@ -7518,54 +7527,56 @@ class GoogleBusinessController extends Controller
             'cached' => false,
         ];
 
-        // Save report data persistently to server (current cache + daily archives)
-        $this->saveServerData($reportKey, $reportData);
-        $this->saveServerData("{$reportKey}_{$todayDate}", $reportData);
-        $this->saveServerData("gbp_multi_report_daily_{$todayDate}", $reportData);
+        if ($canPersistGlobalReport) {
+            // Save report data persistently to server (current cache + daily archives)
+            $this->saveServerData($reportKey, $reportData);
+            $this->saveServerData("{$reportKey}_{$todayDate}", $reportData);
+            $this->saveServerData("gbp_multi_report_daily_{$todayDate}", $reportData);
 
-        // Also save structured report and items directly into SQL tables
-        try {
-            $reportRecord = ReviewReport::updateOrCreate(
-                ['report_date' => $todayDate, 'user_email' => $userEmail],
-                [
-                    'total_profiles' => count($reportItems),
-                    'total_reviews' => $combinedReviews,
-                    'total_today_new' => $combinedTodayNew,
-                    'total_pending' => $combinedPending,
-                    'average_rating' => $overallAverageRating,
-                    'overall_stats' => $reportData['overall'],
-                ]
-            );
-
-            foreach ($reportItems as $item) {
-                ReviewReportItem::updateOrCreate(
+            // Also save structured report and items directly into SQL tables
+            try {
+                $reportRecord = ReviewReport::updateOrCreate(
+                    ['report_date' => $todayDate, 'user_email' => $userEmail],
                     [
-                        'report_date' => $todayDate,
-                        'location_name' => $item['name'] ?? ($item['id'] ?? $item['title']),
-                    ],
-                    [
-                        'report_id' => $reportRecord->id,
-                        'v4_name' => $item['v4Name'] ?? null,
-                        'title' => $item['title'],
-                        'address' => $item['address'] ?? null,
-                        'store_code' => $item['storeCode'] ?? null,
-                        'total_reviews' => (int) ($item['totalReviews'] ?? 0),
-                        'before_today_reviews' => (int) ($item['beforeTodayReviews'] ?? 0),
-                        'today_new_reviews' => (int) ($item['todayNewReviews'] ?? 0),
-                        'difference' => (int) ($item['difference'] ?? 0),
-                        'average_rating' => (float) ($item['averageRating'] ?? 5.0),
-                        'replied_count' => (int) ($item['repliedCount'] ?? 0),
-                        'pending_count' => (int) ($item['pendingCount'] ?? 0),
-                        'assigned_staff' => $item['assignedStaff'] ?? [],
-                        'assigned_staff_bracket' => $item['assignedStaffBracket'] ?? null,
-                        'assigned_staff_phone' => $item['assignedStaffPhone'] ?? null,
-                        'review_link' => $item['reviewLink'] ?? null,
-                        'raw_data' => $item,
+                        'total_profiles' => count($reportItems),
+                        'total_reviews' => $combinedReviews,
+                        'total_today_new' => $combinedTodayNew,
+                        'total_pending' => $combinedPending,
+                        'average_rating' => $overallAverageRating,
+                        'overall_stats' => $reportData['overall'],
                     ]
                 );
+
+                foreach ($reportItems as $item) {
+                    ReviewReportItem::updateOrCreate(
+                        [
+                            'report_date' => $todayDate,
+                            'location_name' => $item['name'] ?? ($item['id'] ?? $item['title']),
+                        ],
+                        [
+                            'report_id' => $reportRecord->id,
+                            'v4_name' => $item['v4Name'] ?? null,
+                            'title' => $item['title'],
+                            'address' => $item['address'] ?? null,
+                            'store_code' => $item['storeCode'] ?? null,
+                            'total_reviews' => (int) ($item['totalReviews'] ?? 0),
+                            'before_today_reviews' => (int) ($item['beforeTodayReviews'] ?? 0),
+                            'today_new_reviews' => (int) ($item['todayNewReviews'] ?? 0),
+                            'difference' => (int) ($item['difference'] ?? 0),
+                            'average_rating' => (float) ($item['averageRating'] ?? 5.0),
+                            'replied_count' => (int) ($item['repliedCount'] ?? 0),
+                            'pending_count' => (int) ($item['pendingCount'] ?? 0),
+                            'assigned_staff' => $item['assignedStaff'] ?? [],
+                            'assigned_staff_bracket' => $item['assignedStaffBracket'] ?? null,
+                            'assigned_staff_phone' => $item['assignedStaffPhone'] ?? null,
+                            'review_link' => $item['reviewLink'] ?? null,
+                            'raw_data' => $item,
+                        ]
+                    );
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Failed to save multi profile report to SQL: '.$e->getMessage());
             }
-        } catch (\Throwable $e) {
-            Log::warning('Failed to save multi profile report to SQL: '.$e->getMessage());
         }
 
         return $reportData;
