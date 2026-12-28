@@ -124,6 +124,10 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   const [serverDeliveryMap, setServerDeliveryMap] = useState<Record<string, number[]>>({});
   const [copiedProfileWa, setCopiedProfileWa] = useState(false);
   const locationsRef = useRef<ProfileReportItem[]>([]);
+  const loadReqIdRef = useRef(0);
+  const membersRef = useRef<TargetMember[]>([]);
+  const teamApiLoadedRef = useRef(false);
+  const activeWeekStartRef = useRef('');
 
   const todayIstCal = useMemo(() => getBusinessIstCalendarInfo(0), [istTick]);
 
@@ -145,6 +149,8 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       formattedRange: `${monday.toLocaleDateString('en-US', { day: 'numeric', month: 'short' })} – ${sunday.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}`
     };
   }, [weekOffset, todayIstCal.weekStartStr]);
+
+  activeWeekStartRef.current = weekInfo.startDateStr;
 
   const getDayDate = (dayIdx: number): Date => {
     const d = new Date(weekInfo.monday);
@@ -216,6 +222,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         const data = await res.json();
         if (res.ok && data.success && Array.isArray(data.members)) {
           setRuntimeTeamMembers(data.members);
+          teamApiLoadedRef.current = true;
           setTeamApiLoaded(true);
           const freshDbMembers: TargetMember[] = data.members
             .filter((dbM: any) => dbM && dbM.status !== 'inactive' && dbM.name)
@@ -225,6 +232,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
               phone: dbM.phone ? String(dbM.phone).trim() : undefined,
               role: dbM.role === 'admin' ? 'Admin' : 'Team Member',
             }));
+          membersRef.current = freshDbMembers;
           setMembers(freshDbMembers);
           try {
             localStorage.setItem('gbp_global_target_members', JSON.stringify(freshDbMembers));
@@ -306,16 +314,25 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   };
 
   // Helper to load or generate default targets map for loaded locations
-  const loadTargetConfigs = async (locs: ProfileReportItem[]) => {
-    const savedMap: { [id: string]: ProfileTargetConfig } = readLocalTargetsMap<ProfileTargetConfig>(weekInfo.startDateStr);
+  const loadTargetConfigs = async (locs: ProfileReportItem[], weekStartOverride?: string) => {
+    const requestedWeek = weekStartOverride || activeWeekStartRef.current;
+    const reqId = ++loadReqIdRef.current;
+    const savedMap: { [id: string]: ProfileTargetConfig } = readLocalTargetsMap<ProfileTargetConfig>(requestedWeek);
 
     // Fetch server targets and server delivery data (bypass browser cache)
-    const serverRes = await fetchTargetsFromServer(weekInfo.startDateStr);
+    const serverRes = await fetchTargetsFromServer(requestedWeek);
+    // Drop stale/out-of-order responses when the user switches weeks or jumps dates rapidly
+    if (reqId !== loadReqIdRef.current || requestedWeek !== activeWeekStartRef.current) {
+      return;
+    }
+
+    const latestMembers = membersRef.current;
+    const isTeamLoaded = teamApiLoadedRef.current;
     const serverTargets: { [id: string]: ProfileTargetConfig } = serverRes?.targets || {};
     const serverWeeklyDelivery: { [id: string]: number[] } = serverRes?.weeklyDelivery || {};
 
     const newMap: { [id: string]: ProfileTargetConfig } = mergeServerAndLocalTargets(
-      weekInfo.startDateStr,
+      requestedWeek,
       serverTargets,
       savedMap
     );
@@ -336,7 +353,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       const permanentMembers = getAssignedStaffMembersForProfile(titleOrId);
       return permanentMembers
         .map(pm => {
-          const matched = members.find(m => staffNamesMatch(m.name, pm.name));
+          const matched = latestMembers.find(m => staffNamesMatch(m.name, pm.name));
           return matched ? matched.id : pm.id;
         })
         .filter(Boolean);
@@ -388,7 +405,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         if (Array.isArray(existing.assignedMemberIds)) {
           const normIds = Array.from(
             new Set(existing.assignedMemberIds.map(id => normalizeTargetMemberId(id)).filter(Boolean))
-          ).filter(id => !teamApiLoaded || members.some(m => m.id === id));
+          ).filter(id => !isTeamLoaded || latestMembers.some(m => m.id === id));
           if (normIds.length !== existing.assignedMemberIds.length) {
             existing.assignedMemberIds = normIds;
             if (normIds.length === 0 && existing.hasCustomAssignment) {
@@ -418,9 +435,17 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       }
     });
 
-    writeLocalTargetsMap(weekInfo.startDateStr, newMap);
+    writeLocalTargetsMap(requestedWeek, newMap);
     setTargetsMap(newMap);
   };
+
+  useEffect(() => {
+    membersRef.current = members;
+  }, [members]);
+
+  useEffect(() => {
+    teamApiLoadedRef.current = teamApiLoaded;
+  }, [teamApiLoaded]);
 
   useEffect(() => {
     locationsRef.current = reportData?.locations || [];
@@ -429,7 +454,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   // Re-load targets whenever the selected week changes or another tab/window updates them
   useEffect(() => {
     if (locationsRef.current.length > 0) {
-      loadTargetConfigs(locationsRef.current);
+      loadTargetConfigs(locationsRef.current, weekInfo.startDateStr);
     }
 
     const handleTargetsEvent = (ev: Event) => {
@@ -448,9 +473,11 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
+        const freshToday = getBusinessIstCalendarInfo(0);
+        const freshWeekStart = getBusinessIstCalendarInfo(weekOffset * 7, freshToday.weekStartStr).weekStartStr;
         setIstTick(t => t + 1);
-        if (locationsRef.current.length > 0) {
-          loadTargetConfigs(locationsRef.current);
+        if (freshWeekStart === weekInfo.startDateStr && locationsRef.current.length > 0) {
+          loadTargetConfigs(locationsRef.current, freshWeekStart);
         }
       }
     };
@@ -1005,9 +1032,12 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       const msUntil5AM = Math.max(1000, next5AM.getTime() - now.getTime());
 
       const timerId = setTimeout(() => {
-        // At 5:00 AM morning, lock previous day across all profiles
-        if (reportData?.locations) {
-          loadTargetConfigs(reportData.locations);
+        // At 5:00 AM morning, refresh IST week window and reload targets for the day
+        const freshToday = getBusinessIstCalendarInfo(0);
+        const freshWeekStart = getBusinessIstCalendarInfo(weekOffset * 7, freshToday.weekStartStr).weekStartStr;
+        setIstTick(t => t + 1);
+        if (freshWeekStart === activeWeekStartRef.current && locationsRef.current.length > 0) {
+          loadTargetConfigs(locationsRef.current, freshWeekStart);
           showNotice('5:00 AM Morning reached: Target and review performance for the day locked and archived.');
         }
       }, msUntil5AM);
