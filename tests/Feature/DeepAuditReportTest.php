@@ -422,4 +422,64 @@ class DeepAuditReportTest extends TestCase
         $this->assertSame(1, $lotusPiprali['rangeNewReviews']);
         $this->assertSame(0, $lotusAcademy['rangeNewReviews']);
     }
+
+    public function test_review_targets_resolves_past_week_delivery_from_sql_report_items_across_key_formats(): void
+    {
+        $admin = User::factory()->create([
+            'role' => 'admin',
+            'status' => 'active',
+        ]);
+
+        Cache::forever('gbp_persistent_google_token', [
+            'access_token' => 'ya29.past-deliv',
+            'user_email' => 'owner@example.com',
+        ]);
+        Cache::forever('gbp_multi_report_'.md5('owner@example.com'), [
+            'success' => true,
+            'hasReport' => true,
+            'generatedAt' => now('Asia/Kolkata')->toIso8601String(),
+            'locations' => [
+                [
+                    'id' => 'locations/4936449928671220296',
+                    'name' => 'locations/4936449928671220296',
+                    'v4Name' => 'accounts/1/locations/4936449928671220296',
+                    'title' => 'PCP Sikar (Prime Branch)',
+                    'averageRating' => 4.6,
+                    'totalReviews' => 1617,
+                    'beforeTodayReviews' => 1616,
+                    'todayNewReviews' => 1,
+                ],
+            ],
+        ]);
+
+        // Seed past Saturday (2026-12-26) & Sunday (2026-12-27) in SQL ReviewReportItem with no disk archive
+        ReviewReportItem::create([
+            'report_date' => '2026-12-26',
+            'location_name' => 'accounts/1/locations/4936449928671220296',
+            'title' => 'PCP Sikar (Prime Branch)',
+            'total_reviews' => 1590,
+            'before_today_reviews' => 1584,
+            'today_new_reviews' => 6,
+            'difference' => 6,
+            'average_rating' => 4.6,
+        ]);
+        ReviewReportItem::create([
+            'report_date' => '2026-12-27',
+            'location_name' => 'accounts/1/locations/4936449928671220296',
+            'title' => 'PCP Sikar (Prime Branch)',
+            'total_reviews' => 1616,
+            'before_today_reviews' => 1590,
+            'today_new_reviews' => 26,
+            'difference' => 26,
+            'average_rating' => 4.6,
+        ]);
+
+        $res = $this->actingAs($admin)
+            ->getJson('/api/gbp/review-targets?week=2026-12-21');
+
+        $res->assertOk();
+        $delivery = $res->json('weeklyDelivery')['locations/4936449928671220296'] ?? [];
+        $this->assertSame(6, $delivery[5] ?? null);
+        $this->assertSame(26, $delivery[6] ?? null);
+    }
 }

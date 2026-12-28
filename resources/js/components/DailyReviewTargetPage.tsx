@@ -54,6 +54,7 @@ import {
   normalizeTargetMemberId,
   readLocalTargetsMap,
   resolveTargetConfig,
+  stripLocationPrefix,
   syncTargetsToServer,
   writeLocalTargetsMap,
 } from '../utils/reviewTargetsSync';
@@ -119,6 +120,9 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
   const [istTick, setIstTick] = useState(0);
   const [teamApiLoaded, setTeamApiLoaded] = useState(false);
   const [draftTargets, setDraftTargets] = useState<Record<string, string>>({});
+  const [focusedProfileId, setFocusedProfileId] = useState<string>('all');
+  const [serverDeliveryMap, setServerDeliveryMap] = useState<Record<string, number[]>>({});
+  const [copiedProfileWa, setCopiedProfileWa] = useState(false);
   const locationsRef = useRef<ProfileReportItem[]>([]);
 
   const todayIstCal = useMemo(() => getBusinessIstCalendarInfo(0), [istTick]);
@@ -148,9 +152,26 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     return d;
   };
 
+  const getDayDateStr = (dayIdx: number): string => {
+    const d = getDayDate(dayIdx);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
   const currentDayIndex = todayIstCal.dayIdx;
 
   const [activeViewDayIdx, setActiveViewDayIdx] = useState<number>(currentDayIndex);
+
+  const jumpToDateStr = (targetDateStr: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)) return;
+    const targetCal = getBusinessIstCalendarInfo(0, targetDateStr);
+    const [ty, tm, td] = targetCal.weekStartStr.split('-').map(Number);
+    const [cy, cm, cd] = todayIstCal.weekStartStr.split('-').map(Number);
+    const targetMondayMs = Date.UTC(ty, tm - 1, td);
+    const currentMondayMs = Date.UTC(cy, cm - 1, cd);
+    const diffWeeks = Math.round((targetMondayMs - currentMondayMs) / (7 * 86400000));
+    setWeekOffset(diffWeeks);
+    setActiveViewDayIdx(targetCal.dayIdx);
+  };
 
   // Group Members (Synced strictly from active SQL team records)
   const [members, setMembers] = useState<TargetMember[]>([]);
@@ -321,9 +342,28 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         .filter(Boolean);
     };
 
+    const resolveServerDeliv = (loc: ProfileReportItem): number[] => {
+      const candidates = [loc.id, loc.name, loc.v4Name].filter((v): v is string => Boolean(v && v.trim()));
+      for (const c of candidates) {
+        if (Array.isArray(serverWeeklyDelivery[c])) {
+          return serverWeeklyDelivery[c];
+        }
+      }
+      const cleanCandidates = candidates.map(stripLocationPrefix).filter(Boolean);
+      for (const [k, arr] of Object.entries(serverWeeklyDelivery)) {
+        const cleanK = stripLocationPrefix(k);
+        if (cleanK && cleanCandidates.includes(cleanK) && Array.isArray(arr)) {
+          return arr;
+        }
+      }
+      return [0, 0, 0, 0, 0, 0, 0];
+    };
+
+    setServerDeliveryMap(serverWeeklyDelivery);
+
     locs.forEach((loc) => {
       const permanentIds = resolvePermanentIds(loc.title || loc.name || loc.id);
-      const serverDeliv = serverWeeklyDelivery[loc.id] || [0, 0, 0, 0, 0, 0, 0];
+      const serverDeliv = resolveServerDeliv(loc);
       const existingKey = findTargetMapKey(newMap, loc);
 
       if (!existingKey || !newMap[existingKey]) {
@@ -360,36 +400,20 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           existing.assignedMemberIds = permanentIds;
         }
 
-        // If verifiedReviews are all 0 or empty, populate with real serverDeliv
-        if (!existing.verifiedReviews || existing.verifiedReviews.every(v => v === 0)) {
+        // Always keep verifiedReviews synced with real system delivery when system count is higher
+        // (prevents mid-day partial counts from freezing permanently at 0, 1, or 4)
+        if (!existing.verifiedReviews || !Array.isArray(existing.verifiedReviews) || existing.verifiedReviews.length !== 7) {
           existing.verifiedReviews = [...serverDeliv];
         } else {
-          // Merge server delivery for any day that was 0 or unverified
+          const updatedVerified = [...existing.verifiedReviews];
           for (let d = 0; d < 7; d++) {
-            if ((existing.verifiedReviews[d] === 0 || !existing.isVerified?.[d]) && serverDeliv[d] > 0) {
-              existing.verifiedReviews[d] = serverDeliv[d];
+            const sVal = Number(serverDeliv[d] || 0);
+            const curVal = Number(updatedVerified[d] || 0);
+            if (sVal > curVal || (!existing.isVerified?.[d] && sVal > 0 && curVal === 0)) {
+              updatedVerified[d] = sVal;
             }
           }
-        }
-      }
-    });
-
-    // Auto-lock past completed days at 12:00 AM / upon load
-    locs.forEach((loc) => {
-      const conf = newMap[loc.id];
-      if (!conf) return;
-      for (let d = 0; d < 7; d++) {
-        const isPast = (weekOffset === 0 && d < currentDayIndex) || weekOffset < 0;
-        if (isPast) {
-          conf.isVerified[d] = true;
-          if (conf.verifiedReviews[d] === 0) {
-            const sDeliv = serverWeeklyDelivery[loc.id]?.[d] || 0;
-            if (sDeliv > 0) {
-              conf.verifiedReviews[d] = sDeliv;
-            } else if ((loc.todayNewReviews || 0) > 0 && d === currentDayIndex - 1 && weekOffset === 0) {
-              conf.verifiedReviews[d] = loc.todayNewReviews;
-            }
-          }
+          existing.verifiedReviews = updatedVerified;
         }
       }
     });
@@ -785,11 +809,18 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     isVerifiedChecked: boolean
   ) => {
     const targetKey = resolveProfileTargetKey(profileId);
-    const current = targetsMap[targetKey];
-    if (!current) return;
+    const loc = activeProfiles.find(p => p.id === profileId) || reportData?.locations?.find(l => l.id === profileId);
+    const current = targetsMap[targetKey] || {
+      weeklyTarget: 35,
+      dailyTargets: [5, 5, 5, 5, 5, 5, 5],
+      verifiedReviews: getServerDeliveryArr(loc || { id: profileId }),
+      isVerified: [false, false, false, false, false, false, false],
+      assignedMemberIds: [],
+      memberAssignments: {}
+    };
 
-    const updatedVerified = [...current.verifiedReviews];
-    const updatedIsVerified = [...current.isVerified];
+    const updatedVerified = [...(current.verifiedReviews || [0, 0, 0, 0, 0, 0, 0])];
+    const updatedIsVerified = [...(current.isVerified || [false, false, false, false, false, false, false])];
 
     updatedVerified[dayIdx] = Math.max(0, deliveredCount);
     updatedIsVerified[dayIdx] = isVerifiedChecked;
@@ -999,20 +1030,56 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     return reportData.locations.filter(l => selectedProfileIds.includes(l.id));
   }, [reportData, selectedProfileIds]);
 
-  // Aggregate stats across all profiles for activeViewDayIdx
+  const focusedProfile = useMemo(() => {
+    if (focusedProfileId === 'all') return null;
+    return activeProfiles.find(p => p.id === focusedProfileId) || null;
+  }, [activeProfiles, focusedProfileId]);
+
+  const visibleTableProfiles = useMemo(() => {
+    if (!focusedProfile) return activeProfiles;
+    return [focusedProfile];
+  }, [activeProfiles, focusedProfile]);
+
+  const getServerDeliveryArr = (p?: Partial<ProfileReportItem>): number[] => {
+    if (!p) return [0, 0, 0, 0, 0, 0, 0];
+    const candidates = [p.id, p.name, p.v4Name].filter((v): v is string => Boolean(v && v.trim()));
+    for (const c of candidates) {
+      if (Array.isArray(serverDeliveryMap[c])) return serverDeliveryMap[c];
+    }
+    const cleanCandidates = candidates.map(stripLocationPrefix).filter(Boolean);
+    for (const [k, arr] of Object.entries(serverDeliveryMap)) {
+      const cleanK = stripLocationPrefix(k);
+      if (cleanK && cleanCandidates.includes(cleanK) && Array.isArray(arr)) return arr;
+    }
+    return [0, 0, 0, 0, 0, 0, 0];
+  };
+
+  const getDeliveredCountForDay = (
+    p: ProfileReportItem,
+    dayIdx: number,
+    conf?: ProfileTargetConfig
+  ): number => {
+    const isToday = dayIdx === currentDayIndex && weekOffset === 0;
+    const isFuture = weekOffset > 0 || (weekOffset === 0 && dayIdx > currentDayIndex);
+    if (isFuture && !conf?.isVerified?.[dayIdx]) {
+      return Number(conf?.verifiedReviews?.[dayIdx] || 0);
+    }
+    const savedVal = Number(conf?.verifiedReviews?.[dayIdx] ?? 0);
+    const serverDeliv = Number(getServerDeliveryArr(p)[dayIdx] ?? 0);
+    const effectiveToday = isToday ? Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0)) : 0;
+    return Math.max(savedVal, serverDeliv, effectiveToday);
+  };
+
+  // Aggregate stats across visible profiles for activeViewDayIdx
   const todayAggregateStats = useMemo(() => {
     let combinedTarget = 0;
     let combinedDelivered = 0;
     let profilesMet = 0;
 
-    activeProfiles.forEach(p => {
+    visibleTableProfiles.forEach(p => {
       const conf = resolveTargetConfig(targetsMap, p);
       const targetForDay = conf?.dailyTargets[activeViewDayIdx] ?? 5;
-      const isToday = activeViewDayIdx === currentDayIndex && weekOffset === 0;
-      const effectiveToday = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
-      const deliveredToday = conf?.isVerified[activeViewDayIdx] 
-        ? (conf.verifiedReviews[activeViewDayIdx] ?? 0)
-        : (isToday ? (conf?.verifiedReviews?.[activeViewDayIdx] || effectiveToday) : (conf?.verifiedReviews?.[activeViewDayIdx] ?? 0));
+      const deliveredToday = getDeliveredCountForDay(p, activeViewDayIdx, conf);
 
       combinedTarget += targetForDay;
       combinedDelivered += deliveredToday;
@@ -1023,13 +1090,13 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const successPct = combinedTarget > 0 ? Math.round((combinedDelivered / combinedTarget) * 100) : 0;
     return {
-      totalProfiles: activeProfiles.length,
+      totalProfiles: visibleTableProfiles.length,
       combinedTarget,
       combinedDelivered,
       profilesMet,
       successPct
     };
-  }, [activeProfiles, targetsMap, activeViewDayIdx, currentDayIndex, weekOffset]);
+  }, [visibleTableProfiles, targetsMap, serverDeliveryMap, activeViewDayIdx, currentDayIndex, weekOffset]);
 
   const cleanStaffDisplayName = (name: string): string =>
     name.replace(/\s*\([^)]*\)\s*$/, '').trim() || name;
@@ -1196,10 +1263,14 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                   <td><strong>${dayTarget}</strong></td>
                   <td><strong>${dayDelivered}</strong></td>
                   ${dailyT.map((t, dIdx) => {
-                    const v = isVer[dIdx] ? verified[dIdx] : (dIdx === currentDayIndex && weekOffset === 0 ? (verified[dIdx] || effectiveToday) : '—');
+                    const isFutureD = weekOffset > 0 || (weekOffset === 0 && dIdx > currentDayIndex);
+                    const v = isFutureD ? '—' : getDeliveredCountForDay(p, dIdx, conf);
                     return `<td><span style="color:#64748b;">${t}</span> ➔ <strong>${v}</strong></td>`;
                   }).join('')}
-                  <td style="text-align: right; font-weight: bold;">${totalDeliv}</td>
+                  <td style="text-align: right; font-weight: bold;">${DAY_NAMES.reduce((sum, _d, dIdx) => {
+                    const isFutureD = weekOffset > 0 || (weekOffset === 0 && dIdx > currentDayIndex);
+                    return sum + (isFutureD ? 0 : getDeliveredCountForDay(p, dIdx, conf));
+                  }, 0)}</td>
                   <td style="text-align: right;">
                     <span class="badge ${dayDiff >= 0 ? 'badge-hit' : 'badge-short'}">
                       ${dayDiff >= 0 ? (dayDiff > 0 ? `+${dayDiff} Exceeded` : 'Target Met') : `${Math.abs(dayDiff)} Short`}
@@ -1222,6 +1293,186 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
     printWindow.document.open();
     printWindow.document.write(html);
     printWindow.document.close();
+  };
+
+  // ================= PARTICULAR PROFILE WEEKLY TARGET WHATSAPP + PDF REPORT =================
+  const buildProfileWeeklyWhatsAppText = (p: ProfileReportItem): string => {
+    const conf = resolveTargetConfig(targetsMap, p);
+    const dailyT = conf?.dailyTargets || [5, 5, 5, 5, 5, 5, 5];
+    const staffBracket = getStaffBracketForProfile(p.id, p.title);
+    const staffPhone = getStaffPhoneForProfile(p.id, p.title);
+
+    let weekTargetSum = 0;
+    let weekDelivSum = 0;
+    let daysMetCount = 0;
+
+    const dayLines = DAY_NAMES.map((d, i) => {
+      const t = dailyT[i] ?? 5;
+      const isFuture = weekOffset > 0 || (weekOffset === 0 && i > currentDayIndex);
+      const del = isFuture ? 0 : getDeliveredCountForDay(p, i, conf);
+      const dateStr = getDayDate(i).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+      weekTargetSum += t;
+      if (!isFuture) {
+        weekDelivSum += del;
+        if (del >= t) daysMetCount++;
+      }
+      const status = isFuture
+        ? '⏳ Pending'
+        : del >= t
+          ? (del > t ? `🔥 +${del - t} Exceeded` : '✅ Met')
+          : `⚠️ ${t - del} Short`;
+      return `• ${d.en.slice(0, 3)} (${dateStr}): 🎯 ${t} | ✅ ${isFuture ? '-' : del} (${status})`;
+    });
+
+    const pct = weekTargetSum > 0 ? Math.round((weekDelivSum / weekTargetSum) * 100) : 0;
+    const weekShortfall = Math.max(0, weekTargetSum - weekDelivSum);
+
+    const lines: string[] = [
+      '*Weekly Review Target & Delivery Report*',
+      `📍 *${p.title}*${staffBracket ? ` ${staffBracket}` : ''}`,
+      ...(staffPhone ? [`📞 Phone: ${staffPhone}`] : []),
+      `📅 Week: ${weekInfo.formattedRange}`,
+      `⭐ Rating: ${p.averageRating}★ | Total Reviews: ${p.totalReviews}`,
+      '------------------------------------',
+      ...dayLines,
+      '------------------------------------',
+      `🎯 Weekly Target: ${weekTargetSum} Reviews`,
+      `✅ Weekly Delivered: ${weekDelivSum} Reviews (${pct}%)`,
+      weekShortfall > 0
+        ? `⚠️ Remaining Shortfall: ${weekShortfall} Reviews`
+        : `🏆 Weekly Target Completed (+${weekDelivSum - weekTargetSum} extra)`,
+      `📆 Days Met: ${daysMetCount} / 7`,
+    ];
+
+    return lines.join('\n');
+  };
+
+  const handleCopyProfileWeeklyWhatsApp = (p: ProfileReportItem) => {
+    const msg = buildProfileWeeklyWhatsAppText(p);
+    navigator.clipboard.writeText(msg);
+    setCopiedProfileWa(true);
+    setTimeout(() => setCopiedProfileWa(false), 2500);
+    showNotice(`Copied ${p.title} weekly target report!`);
+  };
+
+  const handleSendProfileWeeklyWhatsApp = (p: ProfileReportItem) => {
+    const msg = buildProfileWeeklyWhatsAppText(p);
+    const phone = getStaffPhoneForProfile(p.id, p.title).split(',')[0] || '';
+    const digits = phone.replace(/[^0-9]/g, '');
+    const url = digits
+      ? `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+    window.open(url, '_blank');
+  };
+
+  const handleExportProfileWeeklyPdf = (p: ProfileReportItem) => {
+    const win = window.open('', '_blank', 'width=920,height=780');
+    if (!win) {
+      alert('Please allow popups to print/save the profile weekly PDF report.');
+      return;
+    }
+
+    const conf = resolveTargetConfig(targetsMap, p);
+    const dailyT = conf?.dailyTargets || [5, 5, 5, 5, 5, 5, 5];
+    const staffBracket = getStaffBracketForProfile(p.id, p.title);
+    const staffPhone = getStaffPhoneForProfile(p.id, p.title);
+
+    let weekTargetSum = 0;
+    let weekDelivSum = 0;
+    let daysMetCount = 0;
+
+    const rowsHtml = DAY_NAMES.map((d, i) => {
+      const t = dailyT[i] ?? 5;
+      const isFuture = weekOffset > 0 || (weekOffset === 0 && i > currentDayIndex);
+      const del = isFuture ? 0 : getDeliveredCountForDay(p, i, conf);
+      const dateStr = getDayDate(i).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+      const diff = del - t;
+      weekTargetSum += t;
+      if (!isFuture) {
+        weekDelivSum += del;
+        if (del >= t) daysMetCount++;
+      }
+      const badgeClass = isFuture ? 'badge-pend' : diff >= 0 ? 'badge-hit' : 'badge-short';
+      const statusText = isFuture
+        ? 'Upcoming'
+        : diff >= 0
+          ? (diff > 0 ? `+${diff} Exceeded` : 'Target Met')
+          : `${Math.abs(diff)} Short`;
+
+      return `
+        <tr>
+          <td><strong>${escapeHtml(d.en)}</strong></td>
+          <td>${escapeHtml(dateStr)}</td>
+          <td><strong>${t}</strong></td>
+          <td><strong>${isFuture ? '—' : del}</strong></td>
+          <td><span class="badge ${badgeClass}">${escapeHtml(statusText)}</span></td>
+        </tr>
+      `;
+    }).join('');
+
+    const pct = weekTargetSum > 0 ? Math.round((weekDelivSum / weekTargetSum) * 100) : 0;
+    const shortfall = Math.max(0, weekTargetSum - weekDelivSum);
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Weekly Target Report - ${escapeHtml(p.title)} (${escapeHtml(weekInfo.formattedRange)})</title>
+        <style>
+          @page { size: A4 portrait; margin: 14mm; }
+          body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #0f172a; margin: 0; padding: 16px; font-size: 12px; }
+          .head { border-bottom: 2px solid #4f46e5; padding-bottom: 10px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: flex-start; }
+          h1 { font-size: 18px; margin: 0; }
+          .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+          .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; background: #f8fafc; }
+          .kpi-l { font-size: 9px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+          .kpi-v { font-size: 18px; font-weight: 800; margin-top: 3px; }
+          table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+          th { background: #f1f5f9; padding: 8px 10px; text-align: left; border-bottom: 2px solid #cbd5e1; font-size: 10px; text-transform: uppercase; }
+          td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+          .badge { padding: 3px 8px; border-radius: 4px; font-weight: 700; font-size: 10px; }
+          .badge-hit { background: #dcfce7; color: #166534; }
+          .badge-short { background: #fee2e2; color: #991b1b; }
+          .badge-pend { background: #f1f5f9; color: #475569; }
+          @media print { .no-print { display: none; } body { padding: 0; } }
+        </style>
+      </head>
+      <body>
+        <div class="no-print" style="margin-bottom: 14px; background: #eef2ff; border: 1px solid #c7d2fe; padding: 10px 14px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center;">
+          <strong>${escapeHtml(p.title)} — Weekly Review Target PDF</strong>
+          <button onclick="window.print()" style="background: #4f46e5; color: #fff; border: none; padding: 7px 14px; border-radius: 6px; font-weight: bold; cursor: pointer;">Print / Save PDF</button>
+        </div>
+        <div class="head">
+          <div>
+            <h1>${escapeHtml(p.title)} ${escapeHtml(staffBracket)}</h1>
+            <div style="color:#475569;margin-top:4px;">Week Period: <strong>${escapeHtml(weekInfo.formattedRange)}</strong> | Current Rating: <strong>${p.averageRating} ★</strong> | Total Reviews: <strong>${p.totalReviews}</strong></div>
+            ${staffPhone ? `<div style="color:#4338ca;margin-top:3px;font-weight:600;">📞 Assigned Contact: ${escapeHtml(staffPhone)}</div>` : ''}
+          </div>
+          <div style="font-weight:800;color:#4f46e5;text-align:right;">PROFILE WEEKLY<br>TARGET REPORT</div>
+        </div>
+        <div class="kpis">
+          <div class="kpi"><div class="kpi-l">Weekly Target</div><div class="kpi-v">${weekTargetSum}</div></div>
+          <div class="kpi"><div class="kpi-l">Weekly Delivered</div><div class="kpi-v" style="color:#047857;">+${weekDelivSum}</div></div>
+          <div class="kpi"><div class="kpi-l">Completion</div><div class="kpi-v" style="color:#4f46e5;">${pct}%</div></div>
+          <div class="kpi"><div class="kpi-l">${shortfall > 0 ? 'Shortfall' : 'Days Met'}</div><div class="kpi-v" style="color:${shortfall > 0 ? '#be123c' : '#047857'};">${shortfall > 0 ? `${shortfall} Short` : `${daysMetCount} / 7`}</div></div>
+        </div>
+        <table>
+          <thead>
+            <tr><th>Day</th><th>Date</th><th>Daily Target</th><th>Delivered</th><th>Status</th></tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div style="font-size:10px;color:#64748b;display:flex;justify-content:space-between;margin-top:20px;">
+          <span>Generated: ${new Date().toLocaleString()}</span>
+          <span>Days Target Met: ${daysMetCount} / 7</span>
+        </div>
+      </body>
+      </html>
+    `;
+
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
   };
 
   return (
@@ -1257,12 +1508,12 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           </button>
 
           <button
-            onClick={handleExportWeeklyPdf}
+            onClick={() => (focusedProfile ? handleExportProfileWeeklyPdf(focusedProfile) : handleExportWeeklyPdf())}
             className="px-2 sm:px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
-            title="Print or export weekly PDF performance report"
+            title={focusedProfile ? `Export ${focusedProfile.title} Weekly Target PDF` : 'Print or export weekly PDF performance report'}
           >
             <FileText className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-            <span className="truncate">PDF report</span>
+            <span className="truncate">{focusedProfile ? 'Profile PDF' : 'PDF report'}</span>
           </button>
 
           <button
@@ -1307,19 +1558,36 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         
         {/* Week & Day Selector (4 Cols) - Simple Compact Card */}
         <div className="md:col-span-4 bg-white border border-slate-200 rounded-md p-3 space-y-2.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between gap-1 text-xs flex-wrap">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-indigo-600" />
-              Week Period
+              Week &amp; Day Jump
             </span>
-            {weekOffset !== 0 && (
+            <div className="flex items-center gap-1.5">
               <button
-                onClick={() => setWeekOffset(0)}
-                className="text-[11px] text-indigo-600 hover:text-indigo-700 hover:underline font-semibold cursor-pointer"
+                type="button"
+                onClick={() => {
+                  const yCal = getBusinessIstCalendarInfo(-1);
+                  jumpToDateStr(yCal.dateStr);
+                }}
+                className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-bold cursor-pointer"
+                title="Jump to yesterday's saved targets and deliveries"
               >
-                Reset This Week
+                Yesterday
               </button>
-            )}
+              {(weekOffset !== 0 || activeViewDayIdx !== currentDayIndex) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWeekOffset(0);
+                    setActiveViewDayIdx(currentDayIndex);
+                  }}
+                  className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[10px] font-bold cursor-pointer"
+                >
+                  Today
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center justify-between gap-1 bg-slate-50 border border-slate-200 rounded-md p-1">
@@ -1340,6 +1608,19 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
             >
               <ChevronRight className="w-4 h-4" />
             </button>
+          </div>
+
+          {/* Direct Date Picker (Jump to any previous date cleanly) */}
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <label className="text-slate-500 font-semibold shrink-0">Pick Any Date:</label>
+            <input
+              type="date"
+              value={getDayDateStr(activeViewDayIdx)}
+              max={todayIstCal.dateStr}
+              onChange={(e) => jumpToDateStr(e.target.value)}
+              className="flex-1 min-w-0 px-2 py-1 bg-slate-50 border border-slate-200 rounded text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+              title="Select any previous date to inspect its day plan and review delivery"
+            />
           </div>
 
           {/* Day Selector (Mon - Sun) */}
@@ -1454,13 +1735,232 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
       </div>
 
-      {/* ================= 3. ALL PROFILES TARGET & PERFORMANCE TABLE ================= */}
+      {/* ================= 3. PARTICULAR PROFILE WEEKLY TARGET PLANNER & REPORT (WHEN SELECTED) ================= */}
+      {focusedProfile && (() => {
+        const fpConf = resolveTargetConfig(targetsMap, focusedProfile) || {
+          weeklyTarget: 35,
+          dailyTargets: [5, 5, 5, 5, 5, 5, 5],
+          verifiedReviews: getServerDeliveryArr(focusedProfile),
+          isVerified: [false, false, false, false, false, false, false],
+          assignedMemberIds: [],
+          memberAssignments: {}
+        };
+        const fpDailyT = fpConf.dailyTargets || [5, 5, 5, 5, 5, 5, 5];
+        const weekTargetSum = fpDailyT.reduce((a, b) => a + Number(b || 0), 0);
+        let weekDeliveredSum = 0;
+        let daysMetCount = 0;
+        DAY_NAMES.forEach((_d, i) => {
+          const isFutureD = weekOffset > 0 || (weekOffset === 0 && i > currentDayIndex);
+          if (!isFutureD) {
+            const delivD = getDeliveredCountForDay(focusedProfile, i, fpConf);
+            weekDeliveredSum += delivD;
+            if (delivD >= (fpDailyT[i] ?? 5)) daysMetCount++;
+          }
+        });
+        const weekPct = weekTargetSum > 0 ? Math.round((weekDeliveredSum / weekTargetSum) * 100) : 0;
+        const weekShortfall = Math.max(0, weekTargetSum - weekDeliveredSum);
+        const staffBracket = getStaffBracketForProfile(focusedProfile.id, focusedProfile.title);
+        const staffPhone = getStaffPhoneForProfile(focusedProfile.id, focusedProfile.title);
+
+        return (
+          <div className="card overflow-hidden border-indigo-200 shadow-sm">
+            <div className="p-4 border-b border-indigo-100 bg-indigo-50/60 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-bold text-slate-900 text-sm sm:text-base">
+                    {focusedProfile.title}
+                  </h3>
+                  {staffBracket && (
+                    <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                      {staffBracket}
+                    </span>
+                  )}
+                  <span className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                    {focusedProfile.averageRating} ★ · {focusedProfile.totalReviews} Total
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 mt-1">
+                  Weekly Target &amp; Daily Delivery Plan for <strong>{weekInfo.formattedRange}</strong>
+                  {staffPhone && <span className="ml-2 text-indigo-700 font-semibold">· 📞 {staffPhone}</span>}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => handleCopyProfileWeeklyWhatsApp(focusedProfile)}
+                  className="px-3 py-1.5 bg-white hover:bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedProfileWa ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedProfileWa ? 'Copied!' : 'Copy Weekly WhatsApp'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSendProfileWeeklyWhatsApp(focusedProfile)}
+                  className="px-3 py-1.5 bg-[#25d366] hover:bg-[#20bd5a] text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Send WhatsApp Report</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportProfileWeeklyPdf(focusedProfile)}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Weekly Target PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFocusedProfileId('all')}
+                  className="px-2.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
+                >
+                  Show All Profiles
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 bg-white border-b border-slate-100 text-xs">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-[10px] font-bold uppercase text-slate-500">Weekly Target</div>
+                <div className="text-xl font-extrabold text-indigo-700 mt-0.5 tabular-nums">{weekTargetSum}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-emerald-50/60 border border-emerald-200">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">Weekly Delivered</div>
+                <div className="text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">+{weekDeliveredSum}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-indigo-50/60 border border-indigo-200">
+                <div className="text-[10px] font-bold uppercase text-indigo-700">Completion Rate</div>
+                <div className="text-xl font-extrabold text-indigo-700 mt-0.5 tabular-nums">{weekPct}%</div>
+              </div>
+              <div className={`p-3 rounded-lg border ${weekShortfall > 0 ? 'bg-rose-50 border-rose-200' : 'bg-emerald-50 border-emerald-200'}`}>
+                <div className={`text-[10px] font-bold uppercase ${weekShortfall > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  {weekShortfall > 0 ? 'Weekly Shortfall' : 'Days Met'}
+                </div>
+                <div className={`text-xl font-extrabold mt-0.5 tabular-nums ${weekShortfall > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  {weekShortfall > 0 ? `${weekShortfall} Short` : `${daysMetCount} / 7 Met`}
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs whitespace-nowrap">
+                <thead className="bg-slate-100/80 text-slate-600 uppercase font-bold text-[10px] border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-2.5">Day</th>
+                    <th className="px-4 py-2.5">Date</th>
+                    <th className="px-4 py-2.5 text-center">Daily Target</th>
+                    <th className="px-4 py-2.5 text-center">Delivered</th>
+                    <th className="px-4 py-2.5 text-center">Status</th>
+                    <th className="px-4 py-2.5 text-right">Select Day</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {DAY_NAMES.map((d, dIdx) => {
+                    const isFutureD = weekOffset > 0 || (weekOffset === 0 && dIdx > currentDayIndex);
+                    const isTodayD = weekOffset === 0 && dIdx === currentDayIndex;
+                    const dLocked = isDayCompletedOrPast(dIdx, fpConf);
+                    const dTarget = fpDailyT[dIdx] ?? 5;
+                    const dDeliv = getDeliveredCountForDay(focusedProfile, dIdx, fpConf);
+                    const dDiff = dDeliv - dTarget;
+                    const dDate = getDayDate(dIdx).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                    const draftKey = `fp_${focusedProfile.id}_${dIdx}`;
+                    const inputVal = draftTargets[draftKey] !== undefined ? draftTargets[draftKey] : String(dTarget);
+
+                    return (
+                      <tr key={d.en} className={`${dIdx === activeViewDayIdx ? 'bg-indigo-50/40' : 'hover:bg-slate-50/70'}`}>
+                        <td className="px-4 py-2.5 font-bold text-slate-800">
+                          {d.en} {isTodayD && <span className="ml-1 text-[10px] bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded font-bold">Today</span>}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-600 tabular-nums">{dDate}</td>
+                        <td className="px-4 py-2.5 text-center">
+                          <div className="inline-flex items-center gap-1">
+                            <input
+                              type="number"
+                              min="0"
+                              disabled={dLocked}
+                              value={inputVal}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                setDraftTargets(prev => ({ ...prev, [draftKey]: raw }));
+                                if (/^\d+$/.test(raw.trim())) {
+                                  handleUpdateDailyTarget(focusedProfile.id, dIdx, parseInt(raw.trim(), 10));
+                                }
+                              }}
+                              onBlur={() => {
+                                const raw = draftTargets[draftKey];
+                                if (raw !== undefined) {
+                                  if (/^\d+$/.test(raw.trim())) {
+                                    handleUpdateDailyTarget(focusedProfile.id, dIdx, parseInt(raw.trim(), 10));
+                                  }
+                                  setDraftTargets(prev => {
+                                    const next = { ...prev };
+                                    delete next[draftKey];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              className={`w-14 px-1.5 py-0.5 text-xs text-center rounded border font-bold outline-none ${
+                                dLocked
+                                  ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                                  : 'bg-indigo-50/60 border-indigo-200 text-indigo-700 focus:border-indigo-600'
+                              }`}
+                            />
+                            {dLocked && <Lock className="w-3 h-3 text-slate-400" />}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 text-center font-bold tabular-nums">
+                          <span className={dDeliv > 0 ? 'text-emerald-700' : 'text-slate-400'}>
+                            {isFutureD ? '—' : dDeliv}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-center">
+                          {isFutureD ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500">Upcoming</span>
+                          ) : dDiff >= 0 ? (
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${dDiff > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                              {dDiff > 0 ? `+${dDiff} Exceeded` : 'Target Met'}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
+                              {Math.abs(dDiff)} Short
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setActiveViewDayIdx(dIdx)}
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer border ${
+                              dIdx === activeViewDayIdx
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
+                            }`}
+                          >
+                            {dIdx === activeViewDayIdx ? 'Viewing' : 'Inspect Day'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ================= 4. ALL PROFILES TARGET & PERFORMANCE TABLE ================= */}
       <div className="card overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
           <div>
             <h3 className="font-bold text-slate-800 text-sm flex items-center gap-2">
               <Layers className="w-4 h-4 text-indigo-600" />
-              <span>All Profiles Review Targets & Delivery — {DAY_NAMES[activeViewDayIdx].en}</span>
+              <span>
+                {focusedProfile
+                  ? `${focusedProfile.title} — ${DAY_NAMES[activeViewDayIdx].en} (${getDayDateStr(activeViewDayIdx)})`
+                  : `All Profiles Review Targets & Delivery — ${DAY_NAMES[activeViewDayIdx].en} (${getDayDateStr(activeViewDayIdx)})`}
+              </span>
             </h3>
             <p className="text-xs text-slate-400">
               Profiles strictly ordered lowest rating first. Completed past days remain locked and unchanged.
@@ -1468,6 +1968,20 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <select
+              value={focusedProfileId}
+              onChange={(e) => setFocusedProfileId(e.target.value)}
+              className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-700 outline-none focus:border-indigo-500 max-w-[230px] truncate cursor-pointer"
+              title="Filter Day Planner to a single profile & view its Weekly Target Report"
+            >
+              <option value="all">All Profiles ({activeProfiles.length})</option>
+              {activeProfiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+
             <button
               type="button"
               onClick={handleRandomizeAllProfiles}
@@ -1518,11 +2032,11 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {activeProfiles.map((p, idx) => {
+                {visibleTableProfiles.map((p, idx) => {
                   const conf = resolveTargetConfig(targetsMap, p) || {
                     weeklyTarget: 35,
                     dailyTargets: [5, 5, 5, 5, 5, 5, 5],
-                    verifiedReviews: [0, 0, 0, 0, 0, 0, 0],
+                    verifiedReviews: getServerDeliveryArr(p),
                     isVerified: [false, false, false, false, false, false, false],
                     assignedMemberIds: [],
                     memberAssignments: {}
@@ -1531,10 +2045,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                   const todayTarget = conf.dailyTargets[activeViewDayIdx] ?? 5;
                   const isVerified = conf.isVerified[activeViewDayIdx];
                   const isToday = activeViewDayIdx === currentDayIndex && weekOffset === 0;
-                  const effectiveToday = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
-                  const deliveredCount = isVerified 
-                    ? (conf.verifiedReviews[activeViewDayIdx] ?? 0) 
-                    : (isToday ? (conf.verifiedReviews[activeViewDayIdx] || effectiveToday) : (conf.verifiedReviews[activeViewDayIdx] ?? 0));
+                  const deliveredCount = getDeliveredCountForDay(p, activeViewDayIdx, conf);
                   const diff = deliveredCount - todayTarget;
                   const isMet = deliveredCount >= todayTarget;
                   const ratingNum = Number(p.averageRating) || 0;
@@ -1733,21 +2244,35 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
                         )}
                       </td>
 
-                      {/* Direct Link */}
+                      {/* Direct Link & Profile Weekly Report */}
                       <td className="px-3 py-2.5 text-right pr-4 whitespace-nowrap">
-                        {p.reviewLink ? (
-                          <a
-                            href={p.reviewLink}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-indigo-600 hover:underline font-semibold text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setFocusedProfileId(focusedProfileId === p.id ? 'all' : p.id)}
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold border cursor-pointer transition-colors ${
+                              focusedProfileId === p.id
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                            }`}
+                            title="View 7-day weekly plan & generate Weekly Target Report for this profile"
                           >
-                            <span>Link</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                          </a>
-                        ) : (
-                          <span className="text-slate-300 text-xs">—</span>
-                        )}
+                            {focusedProfileId === p.id ? 'All Profiles' : 'Weekly Report'}
+                          </button>
+                          {p.reviewLink ? (
+                            <a
+                              href={p.reviewLink}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-indigo-600 hover:underline font-semibold text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <span>Link</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="text-slate-300 text-xs">—</span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

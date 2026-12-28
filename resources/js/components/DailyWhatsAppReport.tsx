@@ -519,9 +519,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           const conf = resolveTargetConfig(targetsMap, p);
           const targetForDay = conf?.dailyTargets?.[todayDayIdx] ?? 5;
           const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
-          const delivered = conf?.isVerified?.[todayDayIdx]
-            ? (conf.verifiedReviews?.[todayDayIdx] ?? 0)
-            : effectiveTodayNew;
+          const delivered = Math.max(conf?.verifiedReviews?.[todayDayIdx] ?? 0, effectiveTodayNew);
           const shortfall = Math.max(0, targetForDay - delivered);
           return { p, targetForDay, delivered, shortfall };
         })
@@ -591,9 +589,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
         const effectiveTodayNew = Math.max(p.todayNewReviews || 0, Math.max(0, p.difference || 0));
         const conf = resolveTargetConfig(targetsMap, p);
         const targetForDay = conf?.dailyTargets?.[todayDayIdx] ?? 5;
-        const delivered = conf?.isVerified?.[todayDayIdx]
-          ? (conf.verifiedReviews?.[todayDayIdx] ?? 0)
-          : effectiveTodayNew;
+        const delivered = Math.max(conf?.verifiedReviews?.[todayDayIdx] ?? 0, effectiveTodayNew);
         const shortfall = Math.max(0, targetForDay - delivered);
         combinedTarget += targetForDay;
         combinedDelivered += delivered;
@@ -1283,9 +1279,8 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                               {(() => {
                                 const conf = resolveTargetConfig(targetsMap, loc);
                                 const dayTarget = conf?.dailyTargets?.[todayDayIdx] ?? 5;
-                                const delivered = conf?.isVerified?.[todayDayIdx]
-                                  ? (conf.verifiedReviews?.[todayDayIdx] ?? 0)
-                                  : Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0));
+                                const effectiveToday = Math.max(loc.todayNewReviews || 0, Math.max(0, loc.difference || 0));
+                                const delivered = Math.max(conf?.verifiedReviews?.[todayDayIdx] ?? 0, effectiveToday);
                                 const shortfall = Math.max(0, dayTarget - delivered);
                                 return (
                                   <button

@@ -2700,12 +2700,51 @@ class GoogleBusinessController extends Controller
             $resolvedTotalCount = (int) ($googleTotalCount ?? ($cached['totalReviewCount'] ?? count($reviews)));
 
             if ($googleAvgRating !== null || $googleTotalCount !== null) {
-                $prevReviewRating = isset($cached['averageRating']) && is_numeric($cached['averageRating'])
-                    ? (float) $cached['averageRating']
-                    : $reportRating;
-                $prevReviewTotal = isset($cached['totalReviewCount']) && is_numeric($cached['totalReviewCount'])
-                    ? (int) $cached['totalReviewCount']
-                    : $reportTotal;
+                // Prefer authoritative latest snapshot / multi-profile baseline over potentially stale per-location review cache
+                $snapHashes = array_unique(array_filter([
+                    $cleanLocId !== '' ? md5('locations/'.$cleanLocId) : null,
+                    $v4Name ? md5($v4Name) : null,
+                    md5($locationParam),
+                    $locIdHash,
+                ]));
+                $latestSnapSync = null;
+                foreach ($snapHashes as $sh) {
+                    $candSnap = $this->getServerData('gbp_snap_latest_'.$sh)
+                        ?? Cache::get('gbp_snap_latest_'.$sh);
+                    if (is_array($candSnap) && (isset($candSnap['total']) || isset($candSnap['rating']))) {
+                        $latestSnapSync = $candSnap;
+                        break;
+                    }
+                }
+                $prevReviewRating = (is_array($latestSnapSync) && isset($latestSnapSync['rating']) && is_numeric($latestSnapSync['rating']))
+                    ? (float) $latestSnapSync['rating']
+                    : ($reportRating ?? (isset($cached['averageRating']) && is_numeric($cached['averageRating']) ? (float) $cached['averageRating'] : null));
+                $prevReviewTotal = (is_array($latestSnapSync) && isset($latestSnapSync['total']) && is_numeric($latestSnapSync['total']))
+                    ? (int) $latestSnapSync['total']
+                    : ($reportTotal ?? (isset($cached['totalReviewCount']) && is_numeric($cached['totalReviewCount']) ? (int) $cached['totalReviewCount'] : null));
+
+                // Check SQL latest ReviewReportItem if no authoritative snapshot/report baseline was loaded
+                if ($prevReviewTotal === null || $prevReviewRating === null) {
+                    try {
+                        $latestSqlItem = ReviewReportItem::query()
+                            ->where(function ($q) use ($locationParam, $cleanLocId): void {
+                                $q->where('location_name', $locationParam);
+                                if ($cleanLocId !== '') {
+                                    $q->orWhere('location_name', 'locations/'.$cleanLocId)
+                                        ->orWhere('location_name', 'like', '%/locations/'.$cleanLocId);
+                                }
+                            })
+                            ->orderByDesc('report_date')
+                            ->orderByDesc('id')
+                            ->first();
+                        if ($latestSqlItem) {
+                            $prevReviewTotal ??= (int) $latestSqlItem->total_reviews;
+                            $prevReviewRating ??= (float) $latestSqlItem->average_rating;
+                        }
+                    } catch (\Throwable) {
+                    }
+                }
+
                 $resolvedLocTitle = $this->resolveLocationTitleForAuth($locationParam) ?: $locationParam;
                 $intradayDrop = ($prevReviewTotal !== null && $resolvedTotalCount < $prevReviewTotal)
                     ? ($prevReviewTotal - $resolvedTotalCount)
@@ -7307,24 +7346,29 @@ class GoogleBusinessController extends Controller
                 $prevReportRatingsMap[$locIdHash] = round((float) $yesterdaySnap['rating'], 1);
             }
 
+            $hasAuthoritativePriorClose = false;
             if ($manualBaseline !== null && is_numeric($manualBaseline)) {
-                $beforeTodayCount = min((int) $manualBaseline, $totalCount);
+                $beforeTodayCount = (int) $manualBaseline;
+                $hasAuthoritativePriorClose = true;
             } elseif ($yesterdaySnap && isset($yesterdaySnap['total']) && is_numeric($yesterdaySnap['total'])) {
-                $beforeTodayCount = min((int) $yesterdaySnap['total'], $totalCount);
+                $beforeTodayCount = (int) $yesterdaySnap['total'];
+                $hasAuthoritativePriorClose = true;
             } elseif ($prevClosing !== null && is_numeric($prevClosing)) {
-                $beforeTodayCount = min((int) $prevClosing, $totalCount);
+                $beforeTodayCount = (int) $prevClosing;
+                $hasAuthoritativePriorClose = true;
             } elseif ($existingSavedBefore !== null && $existingSavedBefore <= $totalCount) {
                 $beforeTodayCount = $existingSavedBefore;
             } elseif ($latestSnap && isset($latestSnap['date']) && $latestSnap['date'] < $todayDate && isset($latestSnap['total']) && is_numeric($latestSnap['total'])) {
-                $beforeTodayCount = min((int) $latestSnap['total'], $totalCount);
+                $beforeTodayCount = (int) $latestSnap['total'];
+                $hasAuthoritativePriorClose = true;
             } elseif ($dayBaseline !== null && is_numeric($dayBaseline)) {
                 $beforeTodayCount = min((int) $dayBaseline, $totalCount);
             } else {
                 $beforeTodayCount = max(0, $totalCount - $todayCount);
             }
 
-            // Self-healing: If reviews created today are verified from Google, opening baseline before today cannot exceed total minus today's reviews
-            if ($todayCount > 0 && $beforeTodayCount > ($totalCount - $todayCount)) {
+            // Self-healing: Only adjust downward when baseline wasn't an authoritative prior-day closing/manual baseline
+            if (! $hasAuthoritativePriorClose && $todayCount > 0 && $beforeTodayCount > ($totalCount - $todayCount)) {
                 $beforeTodayCount = max(0, $totalCount - $todayCount);
             }
 
@@ -8101,15 +8145,35 @@ class GoogleBusinessController extends Controller
             }
         }
 
-        // Preload archived reports for the days of the week that are in the past
+        // Preload archived reports and SQL ReviewReportItem history for past dates in the week
         $archivedReportsByDate = [];
+        $pastDates = [];
         foreach ($weekDates as $d => $dateStr) {
             if ($dateStr < $todayDate) {
+                $pastDates[] = $dateStr;
                 $archived = $this->getServerData("{$reportKey}_{$dateStr}")
                     ?: $this->getServerData("gbp_multi_report_daily_{$dateStr}");
                 if (is_array($archived) && ! empty($archived['locations'])) {
                     $archivedReportsByDate[$dateStr] = $archived['locations'];
                 }
+            }
+        }
+
+        $sqlItemsByDate = [];
+        if (! empty($pastDates)) {
+            try {
+                $sqlPastItems = ReviewReportItem::query()
+                    ->whereDate('report_date', '>=', min($pastDates))
+                    ->whereDate('report_date', '<=', max($pastDates))
+                    ->orderBy('id', 'asc')
+                    ->get();
+                foreach ($sqlPastItems as $sRow) {
+                    $rDate = $sRow->report_date instanceof Carbon
+                        ? $sRow->report_date->toDateString()
+                        : substr((string) $sRow->report_date, 0, 10);
+                    $sqlItemsByDate[$rDate][] = $sRow;
+                }
+            } catch (\Throwable) {
             }
         }
 
@@ -8121,9 +8185,12 @@ class GoogleBusinessController extends Controller
                 continue;
             }
 
+            $locCleanId = self::extractCleanLocationId((string) $locId);
             $locIdHash = md5($locId);
             $v4Name = $loc['name'] ?? null;
+            $v4CleanId = $v4Name ? self::extractCleanLocationId((string) $v4Name) : '';
             $locTitle = $loc['title'] ?? '';
+            $normLocTitle = strtolower(trim($locTitle));
 
             // Retrieve reviews for this location
             $cachedReviewsData = $this->getServerData('gbp_reviews_'.$locIdHash)
@@ -8164,7 +8231,7 @@ class GoogleBusinessController extends Controller
                     $revCount = (int) ($reviewsCountByDate[$dateStr] ?? 0);
                     $locDeliveries[$d] = max($effectiveToday, $revCount);
                 } else {
-                    // Past day
+                    // Past day: reconcile review timestamps, archived daily report, SQL ReviewReportItem, and verified saved count
                     $delivered = 0;
 
                     // 1. Check review timestamps
@@ -8175,9 +8242,12 @@ class GoogleBusinessController extends Controller
                     // 2. Check archived daily report for that date
                     if (isset($archivedReportsByDate[$dateStr])) {
                         foreach ($archivedReportsByDate[$dateStr] as $aloc) {
-                            $match = ($aloc['id'] ?? '') === $locId
-                                || ($aloc['name'] ?? '') === $v4Name
-                                || ($aloc['title'] ?? '') === $locTitle;
+                            $aId = (string) ($aloc['id'] ?? ($aloc['name'] ?? ''));
+                            $aClean = self::extractCleanLocationId($aId);
+                            $match = ($aId !== '' && ($aId === $locId || $aId === $v4Name))
+                                || ($locCleanId !== '' && $aClean === $locCleanId)
+                                || ($v4CleanId !== '' && $aClean === $v4CleanId)
+                                || ($normLocTitle !== '' && strtolower(trim((string) ($aloc['title'] ?? ''))) === $normLocTitle);
                             if ($match) {
                                 $archDelivered = (int) ($aloc['todayNewReviews'] ?? max(0, (int) ($aloc['difference'] ?? 0)));
                                 $delivered = max($delivered, $archDelivered);
@@ -8186,7 +8256,24 @@ class GoogleBusinessController extends Controller
                         }
                     }
 
-                    // 3. Fallback: check if previously saved target has a verified review count
+                    // 3. Check persisted SQL ReviewReportItem for that past date
+                    if (isset($sqlItemsByDate[$dateStr])) {
+                        foreach ($sqlItemsByDate[$dateStr] as $sRow) {
+                            $sLoc = (string) ($sRow->location_name ?? '');
+                            $sV4 = (string) ($sRow->v4_name ?? '');
+                            $sClean = self::extractCleanLocationId($sLoc ?: $sV4);
+                            $match = ($sLoc !== '' && ($sLoc === $locId || $sLoc === $v4Name))
+                                || ($locCleanId !== '' && $sClean === $locCleanId)
+                                || ($v4CleanId !== '' && $sClean === $v4CleanId)
+                                || ($normLocTitle !== '' && strtolower(trim((string) ($sRow->title ?? ''))) === $normLocTitle);
+                            if ($match) {
+                                $sqlDelivered = max((int) $sRow->today_new_reviews, max(0, (int) $sRow->difference));
+                                $delivered = max($delivered, $sqlDelivered);
+                            }
+                        }
+                    }
+
+                    // 4. Preserve explicitly verified count if higher
                     $resolvedTargetConf = self::resolveSavedTargetConfig($savedTargets, (string) $locId, $v4Name, (string) ($loc['name'] ?? ''));
                     if (is_array($resolvedTargetConf) && isset($resolvedTargetConf['verifiedReviews'][$d]) && ! empty($resolvedTargetConf['isVerified'][$d])) {
                         $savedVal = (int) $resolvedTargetConf['verifiedReviews'][$d];

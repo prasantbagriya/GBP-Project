@@ -474,4 +474,48 @@ class DailyGrowthReportTest extends TestCase
         $this->assertContains('Prince Hospital, Sikar', $recentTitles);
         $this->assertNotContains('Prince College, Sikar', $recentTitles);
     }
+
+    public function test_reviews_sync_does_not_log_false_jump_against_stale_reviews_cache(): void
+    {
+        $locName = 'accounts/111/locations/floreto-loc';
+        $locHash = md5($locName);
+        $cleanHash = md5('floreto-loc');
+
+        Cache::forever('gbp_persistent_google_token', [
+            'access_token' => 'ya29.sync-token',
+            'refresh_token' => '1//sync-refresh',
+            'expires_in' => 3599,
+            'created' => time(),
+            'user_email' => 'admin@example.com',
+        ]);
+        Cache::forever('gbp_locations_'.md5('admin@example.com'), [
+            ['name' => $locName, 'v4Name' => $locName, 'title' => 'Floreto World School, Sikar'],
+        ]);
+
+        // Simulate stale per-location review cache showing old 146/4.7 while authoritative snapshot already has 206/4.8
+        Cache::forever('gbp_reviews_'.$locHash, [
+            'reviews' => [['reviewId' => 'old_1', 'starRating' => 'FIVE', 'createTime' => now()->subDays(30)->toIso8601String()]],
+            'totalReviewCount' => 146,
+            'averageRating' => 4.7,
+            'savedAt' => now()->subDays(5)->toIso8601String(),
+        ]);
+        Cache::forever('gbp_snap_latest_'.$cleanHash, [
+            'total' => 206,
+            'rating' => 4.8,
+            'date' => now('Asia/Kolkata')->toDateString(),
+        ]);
+
+        Http::fake([
+            "https://mybusiness.googleapis.com/v4/{$locName}/reviews*" => Http::response([
+                'totalReviewCount' => 206,
+                'averageRating' => 4.8,
+                'reviews' => [],
+            ], 200),
+        ]);
+
+        $this->getJson('/api/gbp/reviews?locationName='.urlencode($locName).'&refresh=true')
+            ->assertOk();
+
+        $this->assertEquals(0, ProfileChangeLog::where('location_name', $locName)->count());
+    }
 }

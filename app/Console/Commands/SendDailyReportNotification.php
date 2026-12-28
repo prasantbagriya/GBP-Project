@@ -254,9 +254,10 @@ class SendDailyReportNotification extends Command
                 $targetForDay = is_array($targetConf) && isset($targetConf['dailyTargets'][$todayDayIdx])
                     ? (int) $targetConf['dailyTargets'][$todayDayIdx]
                     : 5;
-                $deliveredForDay = is_array($targetConf) && ! empty($targetConf['isVerified'][$todayDayIdx])
-                    ? (int) ($targetConf['verifiedReviews'][$todayDayIdx] ?? 0)
-                    : (int) $loc['todayNewReviews'];
+                $deliveredForDay = max(
+                    (int) ($targetConf['verifiedReviews'][$todayDayIdx] ?? 0),
+                    (int) $loc['todayNewReviews']
+                );
                 $shortfallForDay = max(0, $targetForDay - $deliveredForDay);
                 $combinedTarget += $targetForDay;
                 $combinedDelivered += $deliveredForDay;
