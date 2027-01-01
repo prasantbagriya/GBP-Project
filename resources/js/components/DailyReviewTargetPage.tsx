@@ -343,24 +343,32 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
 
     const stripBranchSuffix = (s: string) =>
       s.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
-    const staffNamesMatch = (a: string, b: string) => {
+    const staffNamesMatchExact = (a: string, b: string) => {
       const al = a.toLowerCase().trim();
       const bl = b.toLowerCase().trim();
       if (!al || !bl) return false;
       if (al === bl) return true;
       const ab = stripBranchSuffix(a);
       const bb = stripBranchSuffix(b);
-      return Boolean(ab && bb && (ab === bb || al.includes(bb) || bl.includes(ab)));
+      return Boolean(ab && bb && ab === bb);
     };
 
     const resolvePermanentIds = (titleOrId: string): string[] => {
       const permanentMembers = getAssignedStaffMembersForProfile(titleOrId);
-      return permanentMembers
-        .map(pm => {
-          const matched = latestMembers.find(m => staffNamesMatch(m.name, pm.name));
-          return matched ? matched.id : pm.id;
-        })
-        .filter(Boolean);
+      return Array.from(
+        new Set(
+          permanentMembers
+            .map(pm => {
+              const pmNorm = normalizeTargetMemberId(pm.id);
+              if (pmNorm && latestMembers.some(m => m.id === pmNorm)) {
+                return pmNorm;
+              }
+              const matched = latestMembers.find(m => staffNamesMatchExact(m.name, pm.name));
+              return matched ? matched.id : '';
+            })
+            .filter(Boolean)
+        )
+      );
     };
 
     const resolveServerDeliv = (loc: ProfileReportItem): number[] => {
@@ -417,7 +425,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
             }
           }
         }
-        if (!existing.hasCustomAssignment) {
+        if (!existing.hasCustomAssignment && isTeamLoaded) {
           existing.assignedMemberIds = permanentIds;
         }
 
@@ -776,21 +784,25 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
         }
 
         const perm = getAssignedStaffMembersForProfile(loc.title || loc.name || loc.id);
-        const resolved = perm
-          .map(pm => {
-            const pmNorm = normalizeTargetMemberId(pm.id);
-            if (pmNorm && members.some(m => m.id === pmNorm)) {
-              return pmNorm;
-            }
-            const pmBase = stripSuffix(pm.name);
-            const pmLower = pm.name.toLowerCase().trim();
-            return members.find(m => {
-              const mBase = stripSuffix(m.name);
-              const mLower = m.name.toLowerCase().trim();
-              return mLower === pmLower || (mBase && pmBase && (mBase === pmBase || mLower.includes(pmBase) || pmLower.includes(mBase)));
-            })?.id;
-          })
-          .filter((id): id is string => Boolean(id));
+        const resolved = Array.from(
+          new Set(
+            perm
+              .map(pm => {
+                const pmNorm = normalizeTargetMemberId(pm.id);
+                if (pmNorm && members.some(m => m.id === pmNorm)) {
+                  return pmNorm;
+                }
+                const pmBase = stripSuffix(pm.name);
+                const pmLower = pm.name.toLowerCase().trim();
+                return members.find(m => {
+                  const mBase = stripSuffix(m.name);
+                  const mLower = m.name.toLowerCase().trim();
+                  return mLower === pmLower || Boolean(mBase && pmBase && mBase === pmBase);
+                })?.id;
+              })
+              .filter((id): id is string => Boolean(id))
+          )
+        );
         if (JSON.stringify(resolved) !== JSON.stringify(conf.assignedMemberIds || [])) {
           next[key] = { ...conf, assignedMemberIds: resolved };
           changed = true;
@@ -1173,7 +1185,7 @@ export const DailyReviewTargetPage: React.FC<DailyReviewTargetPageProps> = ({
       }
       if (teamApiLoaded) {
         const assigned = members.filter(m => normalizedIds.includes(m.id));
-        return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
+        return Array.from(new Set(assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean))).join(', ');
       }
       if (typeof (conf as any).resolvedAssignedStaffPhone === 'string') {
         return (conf as any).resolvedAssignedStaffPhone;

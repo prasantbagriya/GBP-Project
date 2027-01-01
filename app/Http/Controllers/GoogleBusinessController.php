@@ -1607,13 +1607,14 @@ class GoogleBusinessController extends Controller
                     }
                 }
 
+                $hasCustom = ! empty($prevConf['hasCustomAssignment']);
                 $merged[$locKeyStr] = [
                     'weeklyTarget' => $standingDaily * 7,
                     'dailyTargets' => array_fill(0, 7, $standingDaily),
                     'verifiedReviews' => array_fill(0, 7, 0),
                     'isVerified' => array_fill(0, 7, false),
-                    'assignedMemberIds' => is_array($prevConf['assignedMemberIds'] ?? null) ? $prevConf['assignedMemberIds'] : [],
-                    'hasCustomAssignment' => ! empty($prevConf['hasCustomAssignment']),
+                    'assignedMemberIds' => $hasCustom && is_array($prevConf['assignedMemberIds'] ?? null) ? $prevConf['assignedMemberIds'] : [],
+                    'hasCustomAssignment' => $hasCustom,
                     'memberAssignments' => [],
                 ];
             }

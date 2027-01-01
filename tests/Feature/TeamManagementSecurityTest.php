@@ -480,4 +480,53 @@ class TeamManagementSecurityTest extends TestCase
         $this->assertSame(2, $globalCached['overall']['totalProfiles']);
         $this->assertSame(0, ReviewReport::where('report_date', $today)->where('user_email', $ownerEmail)->count());
     }
+
+    public function test_carry_forward_does_not_copy_stale_non_custom_assigned_member_ids(): void
+    {
+        $oldUser = User::factory()->create([
+            'name' => 'Vinay ji Kabra Ji (Prince Sainik School)',
+            'phone' => '+91 79764 36882',
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince Sainik School',
+        ]);
+        $ndaUser = User::factory()->create([
+            'name' => 'Vinay ji',
+            'phone' => '+91 99291 32938',
+            'role' => 'member',
+            'status' => 'active',
+            'assigned_wing' => 'Prince NDA Academy, Sikar - UPSC + SSB',
+        ]);
+
+        Cache::forever('gbp_review_targets_2026-12-21', [
+            'locations/16396170246482017434' => [
+                'weeklyTarget' => 42,
+                'dailyTargets' => [6, 6, 6, 6, 6, 6, 6],
+                'verifiedReviews' => [5, 5, 5, 5, 5, 5, 5],
+                'isVerified' => [true, true, true, true, true, true, true],
+                'assignedMemberIds' => ['u_'.$oldUser->id],
+                'hasCustomAssignment' => false,
+                'memberAssignments' => [],
+            ],
+            'locations/770084762805015815' => [
+                'weeklyTarget' => 35,
+                'dailyTargets' => [5, 5, 5, 5, 5, 5, 5],
+                'verifiedReviews' => [0, 0, 0, 0, 0, 0, 0],
+                'isVerified' => [false, false, false, false, false, false, false],
+                'assignedMemberIds' => ['u_'.$ndaUser->id],
+                'hasCustomAssignment' => true,
+                'memberAssignments' => [],
+            ],
+        ]);
+
+        $carried = GoogleBusinessController::getTargetsWithCarryForward('2026-12-28', []);
+
+        // Non-custom assignment must NOT carry forward stale wrong member ID
+        $this->assertSame([], $carried['locations/16396170246482017434']['assignedMemberIds']);
+        $this->assertFalse($carried['locations/16396170246482017434']['hasCustomAssignment']);
+
+        // Explicit custom assignment MUST carry forward cleanly
+        $this->assertSame(['u_'.$ndaUser->id], $carried['locations/770084762805015815']['assignedMemberIds']);
+        $this->assertTrue($carried['locations/770084762805015815']['hasCustomAssignment']);
+    }
 }

@@ -288,7 +288,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
       }
       if (teamApiLoaded) {
         const assigned = teamMembers.filter(m => normalizedIds.includes(m.id));
-        return assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean).join(', ');
+        return Array.from(new Set(assigned.map(m => formatPhoneWithPlus91(m.phone)).filter(Boolean))).join(', ');
       }
       if (typeof conf.resolvedAssignedStaffPhone === 'string' && conf.resolvedAssignedStaffPhone.trim() !== '') {
         return conf.resolvedAssignedStaffPhone;

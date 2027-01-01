@@ -5,6 +5,8 @@
  * Official GBP Review Team Configuration & Dynamic Wing Assignment Helpers
  */
 
+import { resolveCanonicalSlug } from './profileIsolation';
+
 export interface ReviewTeamMember {
   id: string;
   name: string;
@@ -25,29 +27,14 @@ export const OFFICIAL_REVIEW_TEAM: ReviewTeamMember[] = [];
 let runtimeTeamMembers: ReviewTeamMember[] = [];
 let runtimeTeamMembersLoaded = false;
 const runtimeProfileStaffMap = new Map<string, ReviewTeamMember[]>();
+const runtimeProfilePhoneMap = new Map<string, string>();
 
 export function isRuntimeTeamMembersLoaded(): boolean {
   return runtimeTeamMembersLoaded;
 }
 
 export function resolveLocationSlug(text: string): string | null {
-  const t = (text || '').toLowerCase().trim();
-  if (!t) return null;
-  if (t.includes('sainik')) return 'sainik';
-  if (t.includes('floreto')) return 'floreto';
-  if (t.includes('guest')) return 'guest_house';
-  if (t.includes('hospital')) return 'hospital';
-  if (t.includes('medical') || t.includes('minauti')) return 'medical';
-  if (t.includes('nda') && !t.includes('defence')) return 'nda';
-  if (t.includes('defence') || t.includes('pda')) return 'defence';
-  if (t.includes('lotus')) return 'lotus';
-  if (t.includes('jaipur')) return 'jaipur';
-  if (t.includes('prime') || t.includes('rahul')) return 'prime';
-  if (t.includes('piprali')) return 'piprali';
-  if (t.includes('rbse')) return 'rbse_palwas';
-  if (t.includes('college') && !t.includes('medical')) return 'college';
-  if (t.includes('academy') && !t.includes('nda') && !t.includes('defence')) return 'academy';
-  return null;
+  return resolveCanonicalSlug(text);
 }
 
 function splitAssignedWings(raw: string): string[] {
@@ -108,14 +95,16 @@ export function registerProfileStaffMetadata(locations: any[]): void {
     const idKey = String(loc?.id || loc?.name || '').toLowerCase().trim();
     const v4Key = String(loc?.v4Name || '').toLowerCase().trim();
     const staffNames: string[] = Array.isArray(loc?.assignedStaff) ? loc.assignedStaff : [];
-    const staffPhones = String(loc?.assignedStaffPhone || '')
+    const rawPhoneStr = String(loc?.assignedStaffPhone || '').trim();
+    const staffPhones = rawPhoneStr
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
 
     if (staffNames.length > 0) {
+      const alignedPhones = staffPhones.length === staffNames.length;
       const entries: ReviewTeamMember[] = staffNames.map((name, idx) => {
-        const phone = staffPhones[idx] || staffPhones[0] || '';
+        const phone = alignedPhones ? (staffPhones[idx] || '') : '';
         return {
           id: `rt_${titleKey}_${idx}`,
           name,
@@ -127,13 +116,34 @@ export function registerProfileStaffMetadata(locations: any[]): void {
           role: 'Team Member',
         };
       });
-      if (titleKey) runtimeProfileStaffMap.set(titleKey, entries);
-      if (idKey) runtimeProfileStaffMap.set(idKey, entries);
-      if (v4Key) runtimeProfileStaffMap.set(v4Key, entries);
+      if (titleKey) {
+        runtimeProfileStaffMap.set(titleKey, entries);
+        if (rawPhoneStr) runtimeProfilePhoneMap.set(titleKey, rawPhoneStr);
+        else runtimeProfilePhoneMap.delete(titleKey);
+      }
+      if (idKey) {
+        runtimeProfileStaffMap.set(idKey, entries);
+        if (rawPhoneStr) runtimeProfilePhoneMap.set(idKey, rawPhoneStr);
+        else runtimeProfilePhoneMap.delete(idKey);
+      }
+      if (v4Key) {
+        runtimeProfileStaffMap.set(v4Key, entries);
+        if (rawPhoneStr) runtimeProfilePhoneMap.set(v4Key, rawPhoneStr);
+        else runtimeProfilePhoneMap.delete(v4Key);
+      }
     } else {
-      if (titleKey) runtimeProfileStaffMap.delete(titleKey);
-      if (idKey) runtimeProfileStaffMap.delete(idKey);
-      if (v4Key) runtimeProfileStaffMap.delete(v4Key);
+      if (titleKey) {
+        runtimeProfileStaffMap.delete(titleKey);
+        runtimeProfilePhoneMap.delete(titleKey);
+      }
+      if (idKey) {
+        runtimeProfileStaffMap.delete(idKey);
+        runtimeProfilePhoneMap.delete(idKey);
+      }
+      if (v4Key) {
+        runtimeProfileStaffMap.delete(v4Key);
+        runtimeProfilePhoneMap.delete(v4Key);
+      }
     }
   }
 }
@@ -174,8 +184,15 @@ export function getAssignedStaffMembersForProfile(titleOrId: string = ''): Revie
     return exact;
   }
 
+  const sSlug = resolveLocationSlug(s);
   for (const [k, members] of runtimeProfileStaffMap.entries()) {
-    if (k && (s.includes(k) || k.includes(s))) {
+    if (!k) continue;
+    const kSlug = resolveLocationSlug(k);
+    if (sSlug && kSlug) {
+      if (sSlug === kSlug) return members;
+      continue;
+    }
+    if (s === k) {
       return members;
     }
   }
@@ -216,25 +233,42 @@ export function formatPhoneWithPlus91(phone?: string): string {
 }
 
 /**
- * Returns formatted phone numbers with +91 prefix for the assigned staff.
+ * Returns formatted unique phone numbers with +91 prefix for the assigned staff.
  */
 export function getAssignedStaffPhone(titleOrId: string = ''): string {
+  const s = (titleOrId || '').toLowerCase().trim();
+  if (!s) return '';
+
+  if (!runtimeTeamMembersLoaded) {
+    const exactPhone = runtimeProfilePhoneMap.get(s);
+    if (exactPhone) return exactPhone;
+
+    const sSlug = resolveLocationSlug(s);
+    for (const [k, phoneVal] of runtimeProfilePhoneMap.entries()) {
+      if (!k || !phoneVal) continue;
+      const kSlug = resolveLocationSlug(k);
+      if (sSlug && kSlug) {
+        if (sSlug === kSlug) return phoneVal;
+        continue;
+      }
+      if (s === k) return phoneVal;
+    }
+  }
+
   const members = getAssignedStaffMembersForProfile(titleOrId);
   if (members.length === 0) return '';
-  return members
-    .map((m) => formatPhoneWithPlus91(m.phone))
-    .filter(Boolean)
-    .join(', ');
+  return Array.from(
+    new Set(members.map((m) => formatPhoneWithPlus91(m.phone)).filter(Boolean))
+  ).join(', ');
 }
 
 /**
- * Returns array of formatted phone numbers with +91 prefix
+ * Returns array of formatted unique phone numbers with +91 prefix
  */
 export function getAssignedStaffPhones(titleOrId: string = ''): string[] {
-  const members = getAssignedStaffMembersForProfile(titleOrId);
-  return members
-    .map((m) => formatPhoneWithPlus91(m.phone))
-    .filter(Boolean);
+  const raw = getAssignedStaffPhone(titleOrId);
+  if (!raw) return [];
+  return raw.split(',').map((p) => p.trim()).filter(Boolean);
 }
 
 /**
