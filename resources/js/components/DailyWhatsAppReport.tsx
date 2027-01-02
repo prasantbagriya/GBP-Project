@@ -139,7 +139,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [includePhone, setIncludePhone] = useState(true);
   const [includeDeleted, setIncludeDeleted] = useState(true);
   const [boldProfileNames, setBoldProfileNames] = useState(true);
-  const [reportPresetMode, setReportPresetMode] = useState<'growth' | 'morning' | 'evening' | 'shortfall'>('growth');
+  const [reportPresetMode, setReportPresetMode] = useState<'growth' | 'morning' | 'evening' | 'shortfall' | 'achieved_vs_target'>('growth');
   const [includeDailyTargets, setIncludeDailyTargets] = useState(false);
   const [includeRatingChanges, setIncludeRatingChanges] = useState(true);
   const [sortBy, setSortBy] = useState<'rating_asc' | 'rating_desc' | 'growth_desc' | 'reviews_desc'>('rating_asc');
@@ -695,6 +695,120 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
             lines.push(`Total Deleted Reviews: ${totalPendingDeleted}`);
           }
           lines.push('');
+        }
+      }
+    } else if (reportPresetMode === 'achieved_vs_target') {
+      lines.push(isRangeMode ? '*GBP Achieved vs Target Report (Custom Range)*' : '*Daily GBP Achieved vs Target Report*');
+      lines.push(`${periodLabel}: ${dateFormatted} | Time: ${timeFormatted}`);
+      lines.push('------------------------------------');
+      lines.push('');
+
+      if (activeProfiles.length === 0) {
+        lines.push('_(No profiles selected)_');
+      } else {
+        let totalTarget = 0;
+        let totalDelivered = 0;
+        let totalShortfall = 0;
+        let metCount = 0;
+
+        activeProfiles.forEach((p, idx) => {
+          const staffBracket = getReportStaffBracket(p);
+          const profileTitle = boldProfileNames ? `*${p.title}*` : p.title;
+          const { target, delivered, shortfall } = getProfileTargetStats(p);
+          const deletedCount = getDeletedCount(p);
+          const pct = target > 0 ? Math.round((delivered / target) * 100) : (delivered > 0 ? 100 : 0);
+
+          totalTarget += target;
+          totalDelivered += delivered;
+          totalShortfall += shortfall;
+          if (delivered >= target) {
+            metCount++;
+          }
+
+          lines.push(`📍 ${idx + 1}. ${profileTitle}${staffBracket ? ` ${staffBracket}` : ''}`);
+          if (includePhone) {
+            const staffPhone = getReportStaffPhone(p);
+            if (staffPhone) {
+              lines.push(`📞 Phone: ${staffPhone}`);
+            }
+          }
+          lines.push(`🎯 Target: ${target} Reviews`);
+          lines.push(`✅ Achieved: ${delivered} Reviews (${pct}%)`);
+          if (delivered > target) {
+            lines.push(`🏆 Status: Target Met (+${delivered - target} Extra)`);
+          } else if (delivered === target) {
+            lines.push('✅ Status: Target Met');
+          } else {
+            lines.push(`⚠️ Shortfall / Pending: ${shortfall} Reviews`);
+          }
+
+          if (includeDeleted) {
+            lines.push(`🗑️ Deleted Reviews: ${deletedCount}`);
+          }
+
+          if (includeRatings) {
+            const rDiff = Number(p.ratingDifference ?? 0);
+            if (includeRatingChanges && Math.abs(rDiff) >= 0.05 && p.beforeTodayRating) {
+              const arrow = rDiff < 0 ? '▼' : '▲';
+              lines.push(`Average Rating: ${fmtStar(p.averageRating)} (${fmtStar(p.beforeTodayRating)} ➔ ${fmtStar(p.averageRating)}, ${arrow} ${fmtDelta(rDiff)}★)`);
+            } else {
+              lines.push(`Average Rating: ${fmtStar(p.averageRating)}`);
+            }
+          }
+
+          if (includeComparison) {
+            const diffText = showNetDifference && p.difference !== 0
+              ? ` (${p.difference > 0 ? `+${p.difference}` : p.difference})`
+              : '';
+            lines.push(`${beforeLabel}: ${p.beforeTodayReviews} ➔  ${afterLabel}: ${p.totalReviews}${diffText}`);
+          }
+
+          if (includePending && p.pendingCount !== undefined && p.pendingCount > 0) {
+            lines.push(`Pending Replies: ${p.pendingCount}`);
+          }
+
+          if (includeReviewLinks && p.reviewLink) {
+            lines.push(`Review Link: ${p.reviewLink}`);
+          }
+
+          lines.push('');
+        });
+
+        if (includeSummaryFooter) {
+          const overallPct = totalTarget > 0 ? Math.round((totalDelivered / totalTarget) * 100) : (totalDelivered > 0 ? 100 : 0);
+          const shortfallProfiles = activeProfiles.length - metCount;
+          lines.push('------------------------------------');
+          lines.push('*Achieved vs Target Summary:*');
+          lines.push(`Total Profiles: ${selectedStats.profilesCount}`);
+          lines.push(`Target Met: ${metCount} / ${selectedStats.profilesCount} | Shortfall Profiles: ${shortfallProfiles}`);
+          lines.push(`🎯 Total Target: ${totalTarget} | ✅ Achieved: ${totalDelivered} (${overallPct}%)`);
+          if (totalShortfall > 0) {
+            lines.push(`⚠️ Total Shortfall / Pending: ${totalShortfall} Reviews`);
+          } else {
+            lines.push(`🏆 Overall Status: All Targets Met${totalDelivered > totalTarget ? ` (+${totalDelivered - totalTarget} Extra)` : ''}`);
+          }
+          if (includeDeleted) {
+            lines.push(`Total Deleted Reviews: ${selectedStats.totalDeleted}`);
+          }
+          lines.push(`Combined Total Reviews: ${selectedStats.totalReviews}`);
+          lines.push(`Average Rating: ${selectedStats.avgRating}`);
+          if (includePending && selectedStats.totalPending > 0) {
+            lines.push(`Total Pending Replies: ${selectedStats.totalPending}`);
+          }
+          lines.push('');
+        }
+
+        if (includeRatingChanges) {
+          const dropEventsToday = (reportData?.recentChanges || []).filter(
+            (ev) => ev.changeType === 'rating_drop' && activeProfiles.some((p) => p.title === ev.title || p.name === ev.locationName)
+          );
+          if (dropEventsToday.length > 0) {
+            lines.push(isRangeMode ? '*Rating Drop Log (Selected Range):*' : '*Rating Drop Log (Recent):*');
+            dropEventsToday.slice(0, 8).forEach((ev, idx) => {
+              lines.push(`${idx + 1}. ${ev.changedAtDisplay || ev.date} — ${ev.title}: ${fmtStar(ev.previousRating)}★ ➔ ${fmtStar(ev.newRating)}★ (${fmtDelta(ev.ratingDelta)}★)`);
+            });
+            lines.push('');
+          }
         }
       }
     } else {
@@ -1642,16 +1756,16 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
               Report Customization Options
             </h3>
 
-            {/* Report Mode Switcher (Growth vs Subah Kickoff vs Shaam Sync vs Pending/Shortfall) */}
+            {/* Report Mode Switcher (Growth vs Subah Kickoff vs Shaam Sync vs Pending/Shortfall vs Achieved vs Target) */}
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-700 block">
                 Report Mode / Template:
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-slate-100 rounded-lg border border-slate-200">
+              <div className="flex flex-wrap gap-1.5 p-1 bg-slate-100 rounded-lg border border-slate-200">
                 <button
                   type="button"
                   onClick={() => setReportPresetMode('growth')}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                  className={`flex-1 min-w-[115px] whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
                     reportPresetMode === 'growth'
                       ? 'bg-indigo-600 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1662,7 +1776,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <button
                   type="button"
                   onClick={() => setReportPresetMode('morning')}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                  className={`flex-1 min-w-[115px] whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
                     reportPresetMode === 'morning'
                       ? 'bg-amber-500 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1673,7 +1787,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <button
                   type="button"
                   onClick={() => setReportPresetMode('evening')}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                  className={`flex-1 min-w-[115px] whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
                     reportPresetMode === 'evening'
                       ? 'bg-emerald-600 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1684,13 +1798,24 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <button
                   type="button"
                   onClick={() => setReportPresetMode('shortfall')}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                  className={`flex-1 min-w-[125px] whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
                     reportPresetMode === 'shortfall'
                       ? 'bg-rose-600 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   Pending / Shortfall
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportPresetMode('achieved_vs_target')}
+                  className={`flex-1 min-w-[130px] whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                    reportPresetMode === 'achieved_vs_target'
+                      ? 'bg-teal-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Achieved vs Target
                 </button>
               </div>
             </div>
