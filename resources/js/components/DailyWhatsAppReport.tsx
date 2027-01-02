@@ -84,6 +84,70 @@ interface DailyWhatsAppReportProps {
   onNavigateTab?: (tab: string) => void;
 }
 
+type ReportPresetMode = 'growth' | 'morning' | 'evening' | 'shortfall' | 'achieved_vs_target';
+
+interface ReportFormatOptions {
+  includeComparison: boolean;
+  includeRatings: boolean;
+  includePending: boolean;
+  includeReviewLinks: boolean;
+  includeSummaryFooter: boolean;
+  showNetDifference: boolean;
+  includePhone: boolean;
+  includeDeleted: boolean;
+  boldProfileNames: boolean;
+  includeDailyTargets: boolean;
+  includeRatingChanges: boolean;
+}
+
+const STORAGE_KEY_MODE_OPTIONS = 'gbp_whatsapp_mode_options_v1';
+
+const DEFAULT_REPORT_FORMAT_OPTIONS: ReportFormatOptions = {
+  includeComparison: true,
+  includeRatings: true,
+  includePending: false,
+  includeReviewLinks: false,
+  includeSummaryFooter: true,
+  showNetDifference: false,
+  includePhone: true,
+  includeDeleted: true,
+  boldProfileNames: true,
+  includeDailyTargets: false,
+  includeRatingChanges: true,
+};
+
+const REPORT_MODE_LABELS: Record<ReportPresetMode, string> = {
+  growth: 'Growth Report',
+  morning: 'Subah Kickoff',
+  evening: 'Shaam Sync',
+  shortfall: 'Pending / Shortfall',
+  achieved_vs_target: 'Achieved vs Target',
+};
+
+const createInitialModeOptionsMap = (): Record<ReportPresetMode, ReportFormatOptions> => {
+  const base: Record<ReportPresetMode, ReportFormatOptions> = {
+    growth: { ...DEFAULT_REPORT_FORMAT_OPTIONS },
+    morning: { ...DEFAULT_REPORT_FORMAT_OPTIONS },
+    evening: { ...DEFAULT_REPORT_FORMAT_OPTIONS },
+    shortfall: { ...DEFAULT_REPORT_FORMAT_OPTIONS },
+    achieved_vs_target: { ...DEFAULT_REPORT_FORMAT_OPTIONS },
+  };
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_MODE_OPTIONS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        (Object.keys(base) as ReportPresetMode[]).forEach((mode) => {
+          if (parsed[mode] && typeof parsed[mode] === 'object') {
+            base[mode] = { ...DEFAULT_REPORT_FORMAT_OPTIONS, ...parsed[mode] };
+          }
+        });
+      }
+    }
+  } catch {}
+  return base;
+};
+
 const fmtStar = (val?: number | null): string =>
   val !== null && val !== undefined && Number.isFinite(Number(val)) ? Number(val).toFixed(1) : '0.0';
 
@@ -129,19 +193,40 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
   const [customToDate, setCustomToDate] = useState<string>(() => getBusinessIstCalendarInfo(0).dateStr);
   const reportReqIdRef = useRef(0);
 
-  // Custom formatting options
-  const [includeComparison, setIncludeComparison] = useState(true);
-  const [includeRatings, setIncludeRatings] = useState(true);
-  const [includePending, setIncludePending] = useState(false);
-  const [includeReviewLinks, setIncludeReviewLinks] = useState(false);
-  const [includeSummaryFooter, setIncludeSummaryFooter] = useState(true);
-  const [showNetDifference, setShowNetDifference] = useState(false);
-  const [includePhone, setIncludePhone] = useState(true);
-  const [includeDeleted, setIncludeDeleted] = useState(true);
-  const [boldProfileNames, setBoldProfileNames] = useState(true);
-  const [reportPresetMode, setReportPresetMode] = useState<'growth' | 'morning' | 'evening' | 'shortfall' | 'achieved_vs_target'>('growth');
-  const [includeDailyTargets, setIncludeDailyTargets] = useState(false);
-  const [includeRatingChanges, setIncludeRatingChanges] = useState(true);
+  // Custom formatting options (stored separately per report mode/template)
+  const [reportPresetMode, setReportPresetMode] = useState<ReportPresetMode>('growth');
+  const [modeOptionsMap, setModeOptionsMap] = useState<Record<ReportPresetMode, ReportFormatOptions>>(createInitialModeOptionsMap);
+  const activeFormatOptions = modeOptionsMap[reportPresetMode];
+  const {
+    includeComparison,
+    includeRatings,
+    includePending,
+    includeReviewLinks,
+    includeSummaryFooter,
+    showNetDifference,
+    includePhone,
+    includeDeleted,
+    boldProfileNames,
+    includeDailyTargets,
+    includeRatingChanges,
+  } = activeFormatOptions;
+
+  const updateModeOption = <K extends keyof ReportFormatOptions>(key: K, value: ReportFormatOptions[K]) => {
+    setModeOptionsMap((prev) => {
+      const next: Record<ReportPresetMode, ReportFormatOptions> = {
+        ...prev,
+        [reportPresetMode]: {
+          ...prev[reportPresetMode],
+          [key]: value,
+        },
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY_MODE_OPTIONS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
   const [sortBy, setSortBy] = useState<'rating_asc' | 'rating_desc' | 'growth_desc' | 'reviews_desc'>('rating_asc');
 
   // Baseline edit state
@@ -1819,13 +1904,25 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
               </div>
             </div>
 
-            {/* Checkbox Toggles Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
+            {/* Checkbox Toggles Grid (Independent per Report Mode) */}
+            <div className="pt-2 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                <span>
+                  Options for:{' '}
+                  <strong className={reportPresetMode === 'achieved_vs_target' ? 'text-teal-700' : 'text-indigo-700'}>
+                    {REPORT_MODE_LABELS[reportPresetMode]}
+                  </strong>
+                </span>
+                <span className="text-[10px] font-medium bg-slate-100 border border-slate-200 text-slate-600 px-2 py-0.5 rounded-full">
+                  Saved separately per mode
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={includeDailyTargets}
-                  onChange={(e) => setIncludeDailyTargets(e.target.checked)}
+                  onChange={(e) => updateModeOption('includeDailyTargets', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span className="font-medium">Include Daily Target &amp; Shortfall</span>
@@ -1834,7 +1931,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={boldProfileNames}
-                  onChange={(e) => setBoldProfileNames(e.target.checked)}
+                  onChange={(e) => updateModeOption('boldProfileNames', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span className="font-medium">Bold Profile Names (*Title*)</span>
@@ -1844,7 +1941,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={includeComparison}
-                  onChange={(e) => setIncludeComparison(e.target.checked)}
+                  onChange={(e) => updateModeOption('includeComparison', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Include Before vs Today comparison</span>
@@ -1854,7 +1951,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={includeRatings}
-                  onChange={(e) => setIncludeRatings(e.target.checked)}
+                  onChange={(e) => updateModeOption('includeRatings', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Include Average Star Rating</span>
@@ -1864,7 +1961,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={includeRatingChanges}
-                  onChange={(e) => setIncludeRatingChanges(e.target.checked)}
+                  onChange={(e) => updateModeOption('includeRatingChanges', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Include Rating Drops / Change Log</span>
@@ -1874,7 +1971,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={includePending}
-                  onChange={(e) => setIncludePending(e.target.checked)}
+                  onChange={(e) => updateModeOption('includePending', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Include Pending Owner Replies</span>
@@ -1884,7 +1981,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={includeReviewLinks}
-                  onChange={(e) => setIncludeReviewLinks(e.target.checked)}
+                  onChange={(e) => updateModeOption('includeReviewLinks', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Include 5-Star Review Links</span>
@@ -1894,7 +1991,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={showNetDifference}
-                  onChange={(e) => setShowNetDifference(e.target.checked)}
+                  onChange={(e) => updateModeOption('showNetDifference', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Show (+net change) in Today line</span>
@@ -1904,7 +2001,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={includePhone}
-                  onChange={(e) => setIncludePhone(e.target.checked)}
+                  onChange={(e) => updateModeOption('includePhone', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span className="font-semibold text-emerald-800 flex items-center gap-1">
@@ -1917,7 +2014,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={includeDeleted}
-                  onChange={(e) => setIncludeDeleted(e.target.checked)}
+                  onChange={(e) => updateModeOption('includeDeleted', e.target.checked)}
                   className="rounded text-rose-600 focus:ring-rose-500"
                 />
                 <span className="font-semibold text-rose-700 flex items-center gap-1">
@@ -1930,11 +2027,12 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
                 <input
                   type="checkbox"
                   checked={includeSummaryFooter}
-                  onChange={(e) => setIncludeSummaryFooter(e.target.checked)}
+                  onChange={(e) => updateModeOption('includeSummaryFooter', e.target.checked)}
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Include Overall Summary footer</span>
               </label>
+              </div>
             </div>
 
             {/* Profile Order Selector in Message with SVG Icons */}
