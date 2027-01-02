@@ -732,8 +732,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
               lines.push(`📞 Phone: ${staffPhone}`);
             }
           }
-          lines.push(`🎯 Target: ${target} Reviews`);
-          lines.push(`✅ Achieved: ${delivered} Reviews (${pct}%)`);
+          lines.push(`🎯 Target: ${target} Reviews Vs ✅ Achieved: ${delivered} Reviews (${pct}%)`);
           if (delivered > target) {
             lines.push(`🏆 Status: Target Met (+${delivered - target} Extra)`);
           } else if (delivered === target) {
@@ -781,7 +780,7 @@ export const DailyWhatsAppReport: React.FC<DailyWhatsAppReportProps> = ({
           lines.push('*Achieved vs Target Summary:*');
           lines.push(`Total Profiles: ${selectedStats.profilesCount}`);
           lines.push(`Target Met: ${metCount} / ${selectedStats.profilesCount} | Shortfall Profiles: ${shortfallProfiles}`);
-          lines.push(`🎯 Total Target: ${totalTarget} | ✅ Achieved: ${totalDelivered} (${overallPct}%)`);
+          lines.push(`🎯 Total Target: ${totalTarget} Reviews Vs ✅ Achieved: ${totalDelivered} Reviews (${overallPct}%)`);
           if (totalShortfall > 0) {
             lines.push(`⚠️ Total Shortfall / Pending: ${totalShortfall} Reviews`);
           } else {
